@@ -164,7 +164,8 @@ await db.prepare('delete from outbox').run();
 [, g3b] = week3(addDays(today, 14), { ...base3, Alpha: [['Haziq/Keith AM', 'IPPT'], null, null], Reserves: [[''], null, null] }, ['Wesley OIL']);
 r = await runSync(env, { grids: { [t3]: g3b } });
 obx = await sql('select * from outbox');
-ok(obx.length === 1 && obx[0].instructor_id === 'k' && /You have been activated/.test(obx[0].html) && /ACTIVATED from reserve/.test(obx[0].html), 'reserve activation alert: ' + r.message);
+ok(obx.some((o) => o.instructor_id === 'k' && /You have been activated/.test(o.html) && /ACTIVATED from reserve/.test(o.html)), 'reserve activation alert: ' + r.message);
+ok(obx.length === 2 && obx.some((o) => o.instructor_id === 'h' && /➕ Keith joined/.test(o.html)), 'IC (Haziq, top of Alpha) told the reserve joined');
 const kTok = (await call('join', { code: 'TEAM123', instructor_id: 'k', pin: '1357' })).session;
 const kr = await call('my-roster', {}, kTok);
 ok(kr.changes.some((c) => c.after?.activated), 'activated change visible in history');
@@ -200,6 +201,29 @@ ok((await sql('select * from outbox')).length === 0 && (await sql("select * from
 await db.prepare("insert into settings(key, value) values (?, ?)").bind(`pending:${t3}`, `old|${new Date(Date.now() - 16 * 60e3).toISOString()}`).run();
 r = await runSync(env, { grids: { [t3]: g5 }, settle: true });
 ok((await sql('select * from outbox')).length >= 1, 'still changing after 15 min: alerts go out');
+
+// ---- IC alerts: the top name of a company's cell hears when its FIs change ----
+const d21 = addDays(today, 21);
+const wk = (cell, cell2 = 'Zuhair / Wesley AM') => week(d21, { Charlie: [[cell, 'IPPT', 'Swim']], Delta: [[cell2, 'Run']] });
+const [t6, g6a] = wk('Haziq / Wesley AM / Keith PM');
+await runSync(env, { grids: { [t6]: g6a } }); // new week: summaries only
+await db.prepare('delete from outbox').run();
+const icRun = async (cell, cell2) => { await db.prepare('delete from outbox').run(); const [, g] = wk(cell, cell2); r = await runSync(env, { grids: { [t6]: g } }); return sql('select * from outbox'); };
+obx = await icRun('Haziq / Wesley AM');
+let ich = obx.find((o) => o.instructor_id === 'h' && /company’s FIs/.test(o.html));
+ok(ich && /Change to your company’s FIs/.test(ich.html) && /Charlie<\/b>: 2 FIs \(was 3\)/.test(ich.html) && /➖ Keith/.test(ich.html), 'IC told an FI left, with the new count');
+ok(/AM: Haziq, Wesley/.test(ich.html), 'IC sees who is on which slot: ' + ich.html.split('\n').slice(4, 6).join(' | '));
+ok(obx.some((o) => o.instructor_id === 'k' && /Charlie/.test(o.html) && !/IC/.test(o.html)), 'the FI who moved still gets their own alert');
+obx = await icRun('Haziq / Wesley PM');
+ok(obx.some((o) => o.instructor_id === 'h' && /🔁 Wesley: AM → <b>PM<\/b>/.test(o.html)), 'IC told about a slot move');
+obx = await icRun('Haziq PM / Wesley PM');
+ok(!obx.some((o) => o.instructor_id === 'h' && /company’s FIs/.test(o.html)), "IC's own change doesn't send an IC alert");
+obx = await icRun('Wesley PM');
+ok(obx.some((o) => o.instructor_id === 'w' && /➖ Haziq/.test(o.html)) && !obx.some((o) => o.instructor_id === 'h' && /company’s FIs/.test(o.html)), 'new top name is told; the old one just gets their own "removed"');
+obx = await icRun('NO PT');
+ok(!obx.some((o) => /company’s FIs/.test(o.html)), 'NO PT sends no IC alert');
+obx = await icRun('NO PT', 'Zuhair');
+ok(!obx.some((o) => o.instructor_id === 'z' && /company’s FIs/.test(o.html)), "no IC alert for someone who hasn't signed up to the app");
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 await dispose();

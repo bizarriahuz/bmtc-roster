@@ -1,5 +1,5 @@
 // Core sync: parse sheet tabs -> diff against stored schedule -> write -> queue alerts.
-import { parseTab, tabStartDate, diffAssignments, describe, SLOT_LABEL } from './parser.js';
+import { parseTab, tabStartDate, diffAssignments, describe, SLOT_LABEL, SLOT_ORDER } from './parser.js';
 import { listTabs, fetchGrids } from './google.js';
 import { sgDate, addDays, fmtDate, relDay, esc, APP_URL, getSetting, sha256, all, inList, nowIso, asAssignment } from './common.js';
 
@@ -53,6 +53,35 @@ export function changeMessage(env, items) {
   return { html: lines.join('\n'), push };
 }
 
+// For the person on top of a company's cell (that day's IC): who joined, left or changed slot, and the line-up now.
+export function icMessage(env, groups, names) {
+  const nm = (id) => esc(names.get(id) || 'Someone');
+  const lastMinute = groups.some((g) => g.last_minute);
+  const lines = [lastMinute ? '⚠️ <b>Last-minute change to your company’s FIs</b>' : '👥 <b>Change to your company’s FIs</b>',
+    '<i>You’re on top of the cell, so you’re taken as IC.</i>', ''];
+  for (const g of groups) {
+    const n = g.now.length;
+    lines.push(`<b>${fmtDate(g.date)}${relDay(g.date)} · ${esc(g.company)}</b>: ${n} FI${n === 1 ? '' : 's'}${g.was !== n ? ` (was ${g.was})` : ''}`);
+    lines.push(...g.lines);
+    lines.push(lineUp(g.now, nm), '');
+  }
+  lines.push(`<a href="${APP_URL(env)}">Open roster</a>`);
+  const g0 = groups[0];
+  return {
+    html: lines.join('\n'),
+    push: {
+      title: lastMinute ? '⚠️ Your company’s FIs changed' : '👥 Your company’s FIs changed',
+      body: groups.length === 1 ? `${g0.company} · ${fmtDate(g0.date)}: ${g0.now.length} FIs${g0.was !== g0.now.length ? ` (was ${g0.was})` : ''}` : `${groups.length} changes in companies you’re IC of`,
+    },
+  };
+}
+// "AM: Ahmad, Azfar · PM: Izzuddin" (people without a slot are there all day)
+function lineUp(now, nm) {
+  const used = SLOT_ORDER.filter((s) => now.some((a) => a.slots?.includes(s)) || now.some((a) => !a.slots && a.lessons?.[s]));
+  if (!used.length) return `Now: ${now.map((a) => nm(a.instructor_id)).join(', ')}`;
+  return used.map((s) => `${SLOT_LABEL[s]}: ${now.filter((a) => !a.slots || a.slots.includes(s)).map((a) => nm(a.instructor_id)).join(', ') || '–'}`).join(' · ');
+}
+
 export function weekMessage(env, title, list) {
   const lines = [`🗓 <b>New week published</b> (${esc(title.trim())})`, ''];
   if (!list.length) lines.push('No PT slots for you this week.');
@@ -72,11 +101,15 @@ export function weekMessage(env, title, list) {
 export async function runSync(env, opts = {}) {
   const db = env.DB;
   const today = sgDate(0), tomorrow = sgDate(1);
-  const [rosterRes, tabsRes, setRes] = await db.batch([
+  const [rosterRes, tabsRes, setRes, pinRes] = await db.batch([
     db.prepare('select id, name, aliases, active from instructors where active = 1'),
     db.prepare('select * from sheet_tabs'),
     db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version') or key like 'pending:%'"),
+    db.prepare('select distinct instructor_id from pins'),
   ]);
+  const signedUp = new Set(pinRes.results.map((r) => r.instructor_id));
+  const names = new Map(rosterRes.results.map((r) => [r.id, r.name]));
+  const icAlerts = new Map(); // IC id -> [groups]
   const roster = rosterRes.results.map((r) => ({ ...r, aliases: JSON.parse(r.aliases || '[]'), active: true }));
   const set = Object.fromEntries(setRes.results.map((r) => [r.key, r.value]));
   const rosterSig = await sha256(JSON.stringify(roster.map((r) => [r.id, r.name, r.aliases])));
@@ -184,6 +217,34 @@ export async function runSync(env, opts = {}) {
           else if (was.join('|') !== v.join('|')) diffs.push({ type: 'changed', instructor_id: iid, date, company: 'Remark', before: { text: was.join(', ') }, after: { text: v.join(', ') } });
         }
         for (const [k, v] of ro) if (!rn.has(k)) { const [date, iid] = k.split('|'); diffs.push({ type: 'removed', instructor_id: iid, date, company: 'Remark', before: { text: v.join(', ') }, after: null }); }
+        // The person on top of a company's cell is that day's IC: tell them when their FIs change.
+        const byCell = new Map();
+        for (const d of diffs) {
+          if (['Remark', 'Reserves', 'BMTC'].includes(d.company)) continue;
+          const k = `${d.date}|${d.company}`;
+          if (!byCell.has(k)) byCell.set(k, []);
+          byCell.get(k).push(d);
+        }
+        const slotsOf = (a) => (a?.slots ? a.slots.map((x) => SLOT_LABEL[x]).join('/') : 'all day');
+        for (const [k, ds] of byCell) {
+          const [date, company] = k.split('|');
+          const now = p.assignments.filter((a) => a.date === date && a.company === company);
+          if (!now.length) continue; // emptied / NO PT: everyone moved already hears about it
+          const ic = now[0].instructor_id;
+          if (!signedUp.has(ic)) continue;
+          const nm = (id) => esc(names.get(id) || 'Someone');
+          const lines = [];
+          for (const d of ds) {
+            if (d.instructor_id === ic) continue; // their own move comes in their own alert
+            if (d.type === 'added') lines.push(`➕ ${nm(d.instructor_id)} joined (${slotsOf(d.after)})`);
+            else if (d.type === 'removed') lines.push(`➖ ${nm(d.instructor_id)} no longer with you`);
+            else if (slotsOf(d.before) !== slotsOf(d.after)) lines.push(`🔁 ${nm(d.instructor_id)}: ${slotsOf(d.before)} → <b>${slotsOf(d.after)}</b>`);
+          }
+          if (!lines.length) continue;
+          const was = old.filter((a) => a.date === date && a.company === company).length;
+          if (!icAlerts.has(ic)) icAlerts.set(ic, []);
+          icAlerts.get(ic).push({ date, company, was, now, lines, last_minute: date <= tomorrow });
+        }
       }
     }
     const chRows = diffs.map((d) => ({ instructor_id: d.instructor_id, date: d.date, company: d.company, kind: d.type,
@@ -224,6 +285,10 @@ export async function runSync(env, opts = {}) {
   // queue alerts (sent by the every-minute job)
   const alerts = [];
   for (const [id, items] of perInstructor) { const m = changeMessage(env, items); alerts.push({ id, html: m.html, push: JSON.stringify(m.push) }); }
+  for (const [id, groups] of icAlerts) {
+    groups.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const m = icMessage(env, groups, names); alerts.push({ id, html: m.html, push: JSON.stringify(m.push) });
+  }
   for (const [id, wk] of newWeek) { const m = weekMessage(env, wk.title, wk.list); alerts.push({ id, html: m.html, push: JSON.stringify(m.push) }); }
   const notified = alerts.length;
   if (alerts.length) {
