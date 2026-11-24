@@ -111,6 +111,9 @@ export function parseNameCell(text, matcher) {
       }
     }
     if (!matched) {
+      // a slot glued to a name, e.g. "AzfarPM" or "Kelvinam": split it, but only when the front part is a known name
+      const glued = /^([A-Za-z]{2,}?)(am|pm|mid[12]?)$/i.exec(words[i]);
+      if (glued && matcher.map.has(normKey(glued[1]))) { words.splice(i, 1, glued[1], glued[2]); continue; }
       const clean = words[i].replace(/[^A-Za-z]/g, '');
       if (clean && clean.length > 1) cur.push(clean); else flush();
       i++;

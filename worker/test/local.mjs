@@ -180,6 +180,27 @@ await db.prepare('delete from outbox').run();
 await queueReminders(env, 'evening');
 ok((await sql("select html from outbox where instructor_id='h'"))[0]?.html.includes('not on PT'), 'evening reminder includes leave');
 
+// ---- wait until the planner stops editing; slots glued to names ----
+await db.prepare('delete from outbox').run();
+const settled = { ...base3, Alpha: [['Haziq/Keith AM', 'IPPT'], null, null], Reserves: [[''], null, null] };
+let [, g4] = week3(addDays(today, 14), { ...settled, Bravo: [['WesleyPM', 'SWIM'], null, null] }, ['Wesley OIL']);
+r = await runSync(env, { grids: { [t3]: g4 }, settle: true });
+ok(/still being edited/.test(r.message) && (await sql('select * from outbox')).length === 0, 'first sight of an edit: wait, no alert yet');
+r = await runSync(env, { grids: { [t3]: g4 }, settle: true });
+obx = await sql('select * from outbox');
+ok(obx.some((o) => o.instructor_id === 'w' && /Bravo<\/b>: PM/.test(o.html)), 'same on the next check: alert sent (' + r.message + ')'); // (Haziq also hears his test leave note was removed)
+ok((await sql("select slots from assignments where company='Bravo' and instructor_id='w' and date = ?", d14))[0]?.slots === '["PM"]', '"WesleyPM" read as Wesley, PM');
+await db.prepare('delete from outbox').run();
+// half-finished edit that is undone before the next check: no alerts at all
+let [, g5] = week3(addDays(today, 14), { ...settled, Bravo: [['Haziq PM', 'SWIM'], null, null] }, ['Wesley OIL']);
+await runSync(env, { grids: { [t3]: g5 }, settle: true });
+await runSync(env, { grids: { [t3]: g4 }, settle: true });
+ok((await sql('select * from outbox')).length === 0 && (await sql("select * from settings where key like 'pending:%'")).length === 0, 'undone edit sends nothing');
+// keeps changing for over 15 minutes: alert anyway
+await db.prepare("insert into settings(key, value) values (?, ?)").bind(`pending:${t3}`, `old|${new Date(Date.now() - 16 * 60e3).toISOString()}`).run();
+r = await runSync(env, { grids: { [t3]: g5 }, settle: true });
+ok((await sql('select * from outbox')).length >= 1, 'still changing after 15 min: alerts go out');
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 await dispose();
 process.exit(fails ? 1 : 0);

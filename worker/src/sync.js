@@ -4,7 +4,8 @@ import { listTabs, fetchGrids } from './google.js';
 import { sgDate, addDays, fmtDate, relDay, esc, APP_URL, getSetting, sha256, all, inList, nowIso, asAssignment } from './common.js';
 
 // Which tabs to read: weeks starting from 6 days ago up to 3 weeks ahead
-export const PARSER_VERSION = '2'; // 2026-11-03: Mid fix, BMTC event times
+export const PARSER_VERSION = '3'; // 2026-11-24: slots glued to names ("AzfarPM")
+const SETTLE_MAX_MIN = 15; // alert anyway if a tab keeps changing for this long
 
 export function pickTabs(titles, today = sgDate(0)) {
   const lo = addDays(today, -6), hi = addDays(today, 21);
@@ -74,7 +75,7 @@ export async function runSync(env, opts = {}) {
   const [rosterRes, tabsRes, setRes] = await db.batch([
     db.prepare('select id, name, aliases, active from instructors where active = 1'),
     db.prepare('select * from sheet_tabs'),
-    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version')"),
+    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version') or key like 'pending:%'"),
   ]);
   const roster = rosterRes.results.map((r) => ({ ...r, aliases: JSON.parse(r.aliases || '[]'), active: true }));
   const set = Object.fromEntries(setRes.results.map((r) => [r.key, r.value]));
@@ -94,13 +95,30 @@ export async function runSync(env, opts = {}) {
   const known = new Map(tabsRes.results.map((t) => [t.title, t]));
   const perInstructor = new Map(); // id -> [change items]
   const newWeek = new Map();       // id -> {title, list}
-  let totalChanges = 0, parsedTabs = 0, skipped = 0;
+  let totalChanges = 0, parsedTabs = 0, skipped = 0, waiting = 0;
+  const settle = [];
   const unknownAll = [];
 
   for (const [title, grid] of Object.entries(grids)) {
     const hash = await sha256(JSON.stringify(grid) + rosterSig);
     const prev = known.get(title);
-    if (prev && prev.content_hash === hash && !opts.force) { skipped++; continue; }
+    if (prev && prev.content_hash === hash && !opts.force) {
+      if (set[`pending:${title}`]) settle.push(db.prepare('delete from settings where key = ?').bind(`pending:${title}`)); // edit was undone
+      skipped++; continue;
+    }
+    // Wait until the planner has stopped editing: only act on a tab once it's the same on two checks in a row
+    // (about 5 minutes apart), so a half-finished edit doesn't send "added" then "removed" alerts.
+    if (initialized && !opts.force && (!opts.grids || opts.settle)) {
+      const [pHash, since] = (set[`pending:${title}`] || '').split('|');
+      const firstSeen = pHash ? since : nowIso();
+      const tooLong = Date.now() - Date.parse(firstSeen) > SETTLE_MAX_MIN * 60e3;
+      if (pHash !== hash && !tooLong) {
+        settle.push(db.prepare('insert into settings(key, value) values (?, ?) on conflict(key) do update set value = excluded.value')
+          .bind(`pending:${title}`, `${hash}|${firstSeen}`));
+        waiting++; continue;
+      }
+    }
+    settle.push(db.prepare('delete from settings where key = ?').bind(`pending:${title}`));
 
     const p = parseTab(grid, roster);
     if (!p || !p.days.length) continue;
@@ -184,7 +202,7 @@ export async function runSync(env, opts = {}) {
     totalChanges += diffs.length;
   }
 
-  const w = [];
+  const w = [...settle];
   // unmatched words -> admin review list
   if (unknownAll.length) {
     const agg = new Map();
@@ -217,7 +235,7 @@ export async function runSync(env, opts = {}) {
     w.push(db.prepare("insert into settings(key, value) values ('initialized', 'true') on conflict(key) do update set value = 'true'"));
     w.push(db.prepare("insert into settings(key, value) values ('parser_version', ?) on conflict(key) do update set value = excluded.value").bind(PARSER_VERSION));
   }
-  const msg = `${parsedTabs} tab(s) updated, ${skipped} unchanged, ${totalChanges} change(s), ${notified} person(s) notified`;
+  const msg = `${parsedTabs} tab(s) updated, ${skipped} unchanged${waiting ? `, ${waiting} still being edited` : ''}, ${totalChanges} change(s), ${notified} person(s) notified`;
   const setS = db.prepare('insert into settings(key, value) values (?, ?) on conflict(key) do update set value = excluded.value');
   w.push(setS.bind('last_sync_at', nowIso()), setS.bind('last_sync_status', 'ok: ' + msg));
   if (parsedTabs || totalChanges) w.push(db.prepare('insert into sync_log(ok, message, changes) values (1, ?, ?)').bind(msg, totalChanges));
