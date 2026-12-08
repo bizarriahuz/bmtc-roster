@@ -1,13 +1,15 @@
 // BMTC Roster Worker: the app's API, the Telegram webhook, and the every-minute job
-// (send queued alerts; sync the Google Sheet every 5 minutes; daily reminders at 06:30, 12:00 and 19:00 SGT).
+// (send queued alerts; sync the Google Sheet every 5 minutes; daily reminders at 06:30 and 19:00 SGT;
+//  "check your lesson timing" prompts at 07:00 AM, 09:00 Mid 1, 12:00 Mid 2, 14:00 PM).
 import { CORS, json, ensureSecrets, drainOutbox } from './common.js';
 import { handleApi } from './api.js';
 import { handleTelegram } from './telegram.js';
 import { runSync, recordSyncError } from './sync.js';
-import { queueReminders } from './reminder.js';
+import { queueReminders, queueTimingCheck } from './reminder.js';
 
 // Singapore clock time -> reminder kind
-const REMINDERS = { '06:30': 'morning', '12:00': 'midday', '19:00': 'evening' };
+const REMINDERS = { '06:30': 'morning', '19:00': 'evening' };
+const TIMING_CHECKS = { '07:00': 'AM', '09:00': 'MID1', '12:00': 'MID2', '14:00': 'PM' };
 
 export default {
   async fetch(req, env) {
@@ -31,6 +33,7 @@ export async function tick(env, at = new Date()) {
   const hhmm = sg.toISOString().slice(11, 16);
   const out = {};
   if (REMINDERS[hhmm]) out.reminders = await queueReminders(env, REMINDERS[hhmm]);
+  if (TIMING_CHECKS[hhmm]) out.timing = await queueTimingCheck(env, TIMING_CHECKS[hhmm]);
   if (sg.getUTCMinutes() % 5 === 0) {
     try { out.sync = await runSync(env); }
     catch (e) { out.sync = { ok: false, error: await recordSyncError(env.DB, e) }; }

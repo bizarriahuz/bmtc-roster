@@ -351,7 +351,7 @@ async function viewSettings() {
     <div class="card">
       <label class="tog"><span>Alerts on Telegram</span><input type="checkbox" data-k="notify_telegram" ${c?.notify_telegram !== false ? 'checked' : ''} ${c ? '' : 'disabled'}></label>
       <label class="tog"><span>Alerts as phone notifications</span><input type="checkbox" data-k="notify_push" ${c?.notify_push !== false ? 'checked' : ''} ${c ? '' : 'disabled'}></label>
-      <label class="tog"><span>Daily reminders<div class="small muted">6:30am today · 12pm afternoon · 7pm tomorrow</div></span><input type="checkbox" data-k="nightly_reminder" ${c?.nightly_reminder !== false ? 'checked' : ''} ${c ? '' : 'disabled'}></label>
+      <label class="tog"><span>Daily reminders<div class="small muted">6:30am today · 7pm tomorrow · “check lesson timing” at 7am AM, 9am Mid 1, 12pm Mid 2, 2pm PM</div></span><input type="checkbox" data-k="nightly_reminder" ${c?.nightly_reminder !== false ? 'checked' : ''} ${c ? '' : 'disabled'}></label>
     </div>
     <div class="card"><label class="tog" style="border:0;padding:0"><span><b>Dark mode</b></span><input type="checkbox" id="theme" ${theme === 'dark' ? 'checked' : ''}></label></div>
     <div class="row" style="gap:8px;margin-top:14px">

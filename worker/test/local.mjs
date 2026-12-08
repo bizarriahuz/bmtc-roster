@@ -1,7 +1,7 @@
 // Local end-to-end test against a local D1 (wrangler getPlatformProxy). Run: node test/local.mjs
 import { getPlatformProxy } from 'wrangler';
 import { runSync } from '../src/sync.js';
-import { queueReminders } from '../src/reminder.js';
+import { queueReminders, queueTimingCheck } from '../src/reminder.js';
 import { handleApi } from '../src/api.js';
 import { ensureSecrets, drainOutbox, sgDate, addDays } from '../src/common.js';
 import { hashPin } from '../src/pins.js';
@@ -78,8 +78,21 @@ await db.prepare('delete from outbox').run();
 q = await queueReminders(env, 'evening');
 ok(q.people === 0, 'reminder respects opt-out');
 await db.prepare("update contacts set nightly_reminder = 1 where instructor_id = 'w'").run();
-q = await queueReminders(env, 'midday');
-ok(q.people === 2, 'midday reminder only for afternoon slots (Haziq PM, Keith PM)');
+q = await queueTimingCheck(env, 'PM');
+ok(q.people === 2, '2pm timing check only for people on PM (Haziq, Keith)');
+ok((await sql('select html from outbox')).every((o) => /PM lesson: check the timing/.test(o.html) && /group chat/.test(o.html)), 'timing check asks them to check the group');
+await db.prepare('delete from outbox').run();
+await db.prepare("insert or replace into assignments(date,company,instructor_id,slots,lessons) values (?, 'Echo', 'w', '[\"AM\"]', '{\"AM\":\"IPPT\"}'), (?, 'Reserves', 'k', '[\"AM\"]', '{}')").bind(today, today).run();
+q = await queueTimingCheck(env, 'AM');
+ok(q.people === 1 && /Echo \(IPPT\)/.test((await sql("select html from outbox where instructor_id='w'"))[0]?.html || ''), '7am check for AM (Wesley, Echo IPPT); reserves on standby not prompted');
+await db.prepare("delete from assignments where company in ('Echo') or (company = 'Reserves' and date = ?)").bind(today).run();
+await db.prepare('delete from outbox').run();
+await db.prepare("update assignments set lessons = '{\"MID2\":\"IPPT\"}' where instructor_id = 'w' and date = ?").bind(addDays(today, 1)).run();
+await queueReminders(env, 'evening');
+ok(/IPPT tomorrow<\/b>: check the IPPT time and the HL \(ferry\) time/.test((await sql("select html from outbox where instructor_id='w'"))[0]?.html || ''), 'evening reminder flags IPPT tomorrow');
+ok(!/IPPT tomorrow/.test((await sql("select html from outbox where instructor_id<>'w'")).map((o) => o.html).join()), 'no IPPT note for others');
+await db.prepare('delete from outbox').run();
+await queueTimingCheck(env, 'PM');
 const sent = await drainOutbox(env);
 ok(sent === 2 && (await sql('select count(*) n from outbox'))[0].n === 0, 'outbox drained (no channels set up yet)');
 

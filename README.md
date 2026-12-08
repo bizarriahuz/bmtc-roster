@@ -8,7 +8,8 @@ Watches the BMTC deployment Google Sheet, mirrors it into a database, and alerts
   - `POST /api` – everything the app does (`src/api.js`)
   - `POST /telegram` – Telegram bot webhook (`src/telegram.js`)
   - every minute (cron): send queued alerts; every 5 minutes: sync the Sheet (`src/sync.js`);
-    06:30, 12:00 and 19:00 Singapore time: daily reminders (`src/reminder.js`)
+    06:30 and 19:00 Singapore time: daily reminders (`src/reminder.js`); IPPT tomorrow adds "check IPPT and HL (ferry) time"
+    07:00 AM, 09:00 Mid 1, 12:00 Mid 2, 14:00 PM: "check the group for your lesson timing" to those on that slot
   - `schema.sql` – database tables (safe to run again)
   - `migrate/` – one-off copy of people, PINs and alert settings from the old Supabase project
 - `test/` – parser tests against an exported .xlsx; `worker/test/local.mjs` – end-to-end test on a local database
