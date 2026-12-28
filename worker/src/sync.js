@@ -4,7 +4,8 @@ import { listTabs, fetchGrids } from './google.js';
 import { sgDate, addDays, fmtDate, relDay, esc, APP_URL, getSetting, sha256, all, inList, nowIso, asAssignment } from './common.js';
 
 // Which tabs to read: weeks starting from 6 days ago up to 3 weeks ahead
-export const PARSER_VERSION = '3'; // 2026-11-24: slots glued to names ("AzfarPM")
+export const PARSER_VERSION = '4'; // 2026-12-28: 2027 tab names "28 Dec 26 - 03 Jan 27"
+// was 3: // 2026-11-24: slots glued to names ("AzfarPM")
 const SETTLE_MAX_MIN = 15; // alert anyway if a tab keeps changing for this long
 
 export function pickTabs(titles, today = sgDate(0)) {
@@ -193,11 +194,11 @@ export async function runSync(env, opts = {}) {
 
     let diffs = [];
     if (initialized) {
-      if (!prev && dates[0] > today) {
-        // A brand-new week tab: send each person their week, not dozens of "added" alerts
+      if (!prev) {
+        // A brand-new week tab (even one added late, mid-week): send each person their week, not dozens of "added" alerts
         for (const r of roster) {
           const list = p.assignments.filter((a) => a.instructor_id === r.id);
-          if (list.length) newWeek.set(r.id, { title, list });
+          if (list.length) newWeek.set(`${r.id}|${title}`, { id: r.id, title, list });
         }
       } else {
         diffs = diffAssignments(old, p.assignments, today);
@@ -293,7 +294,7 @@ export async function runSync(env, opts = {}) {
     groups.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const m = icMessage(env, groups, names); alerts.push({ id, html: m.html, push: JSON.stringify(m.push) });
   }
-  for (const [id, wk] of newWeek) { const m = weekMessage(env, wk.title, wk.list); alerts.push({ id, html: m.html, push: JSON.stringify(m.push) }); }
+  for (const wk of newWeek.values()) { const m = weekMessage(env, wk.title, wk.list); alerts.push({ id: wk.id, html: m.html, push: JSON.stringify(m.push) }); }
   const notified = alerts.length;
   if (alerts.length) {
     w.push(db.prepare(`insert into outbox(instructor_id, html, push) select value->>'id', value->>'html', value->>'push' from json_each(?)`)

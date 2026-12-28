@@ -37,12 +37,14 @@ function cellDate(v) {
 // "19 Oct - 25 Oct 26", "09  June -  15 June 25", "29 Dec - 04 Jan 26" -> start date ISO (best effort)
 export function tabStartDate(title) {
   const t = str(title).toLowerCase();
-  const m = t.match(/^(\d{1,2})\s*([a-z]+)\s*-\s*(\d{1,2})\s*([a-z]+)\s*(\d{2,4})$/);
+  // "02 Nov - 8 Nov 26", and (from 2027) "28 Dec 26 - 03 Jan 27" with a year on both dates
+  const m = t.match(/^(\d{1,2})\s*([a-z]+)\s*(\d{2,4})?\s*-\s*(\d{1,2})\s*([a-z]+)\s*(\d{2,4})$/);
   if (!m) return null;
-  const m1 = MONTHS[m[2].slice(0, 3)], m2 = MONTHS[m[4].slice(0, 3)];
+  const m1 = MONTHS[m[2].slice(0, 3)], m2 = MONTHS[m[5].slice(0, 3)];
   if (m1 === undefined || m2 === undefined) return null;
-  let y = +m[5]; if (y < 100) y += 2000;
-  const y1 = m1 > m2 ? y - 1 : y; // week spanning new year: year belongs to end date
+  const full = (v) => { const n = +v; return n < 100 ? n + 2000 : n; };
+  const y = full(m[6]);
+  const y1 = m[3] ? full(m[3]) : m1 > m2 ? y - 1 : y; // no start year: a week spanning new year takes the end date's year
   return new Date(Date.UTC(y1, m1, +m[1])).toISOString().slice(0, 10);
 }
 

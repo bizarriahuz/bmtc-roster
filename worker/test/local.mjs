@@ -238,6 +238,11 @@ ok(!obx.some((o) => /company’s FIs/.test(o.html)), 'NO PT sends no IC alert');
 obx = await icRun('NO PT', 'Zuhair');
 ok(!obx.some((o) => o.instructor_id === 'z' && /company’s FIs/.test(o.html)), "no IC alert for someone who hasn't signed up to the app");
 
+// ---- tab names, old and 2027 style ----
+{ const { tabStartDate: f } = await import('../src/parser.js');
+  ok(f('02 Nov - 8 Nov 26') === '2026-11-02' && f('28 Dec - 03 Jan 27') === '2026-12-28' && f('28 Dec 26 - 03 Jan 27') === '2026-12-28'
+    && f('18 Jan 27 - 24 Jan 27') === '2027-01-18' && f('Cancellations') === null, 'week tab names understood, with or without a start year'); }
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 await dispose();
 process.exit(fails ? 1 : 0);
