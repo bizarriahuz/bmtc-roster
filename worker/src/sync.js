@@ -119,9 +119,13 @@ export async function runSync(env, opts = {}) {
   if (reparse) opts = { ...opts, force: true };
 
   let grids = opts.grids;
+  let unreadable = '';
   if (!grids) {
     if (!set.sheet_id) throw new Error('No Google Sheet linked yet (Admin → Settings)');
-    const titles = pickTabs(await listTabs(env, set.sheet_id), today);
+    const all = await listTabs(env, set.sheet_id);
+    const titles = pickTabs(all, today);
+    // Nothing for this week: say which tab names the sheet has, so a renamed tab is easy to spot.
+    if (!titles.length) unreadable = `no week tab around ${today}; sheet tabs: ${all.slice(-6).map((t) => `"${t}"${tabStartDate(t) ? '' : ' (name not understood)'}`).join(', ')}`;
     grids = await fetchGrids(env, set.sheet_id, titles);
   }
 
@@ -300,7 +304,7 @@ export async function runSync(env, opts = {}) {
     w.push(db.prepare("insert into settings(key, value) values ('initialized', 'true') on conflict(key) do update set value = 'true'"));
     w.push(db.prepare("insert into settings(key, value) values ('parser_version', ?) on conflict(key) do update set value = excluded.value").bind(PARSER_VERSION));
   }
-  const msg = `${parsedTabs} tab(s) updated, ${skipped} unchanged${waiting ? `, ${waiting} still being edited` : ''}, ${totalChanges} change(s), ${notified} person(s) notified`;
+  const msg = unreadable || `${parsedTabs} tab(s) updated, ${skipped} unchanged${waiting ? `, ${waiting} still being edited` : ''}, ${totalChanges} change(s), ${notified} person(s) notified`;
   const setS = db.prepare('insert into settings(key, value) values (?, ?) on conflict(key) do update set value = excluded.value');
   w.push(setS.bind('last_sync_at', nowIso()), setS.bind('last_sync_status', 'ok: ' + msg));
   if (parsedTabs || totalChanges) w.push(db.prepare('insert into sync_log(ok, message, changes) values (1, ?, ?)').bind(msg, totalChanges));
