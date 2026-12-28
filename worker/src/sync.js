@@ -105,7 +105,7 @@ export async function runSync(env, opts = {}) {
   const [rosterRes, tabsRes, setRes, pinRes] = await db.batch([
     db.prepare('select id, name, aliases, active from instructors where active = 1'),
     db.prepare('select * from sheet_tabs'),
-    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version') or key like 'pending:%'"),
+    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version', 'tab_alert_date') or key like 'pending:%'"),
     db.prepare('select distinct instructor_id from pins'),
   ]);
   const signedUp = new Set(pinRes.results.map((r) => r.instructor_id));
@@ -121,13 +121,14 @@ export async function runSync(env, opts = {}) {
 
   let grids = opts.grids;
   let unreadable = '';
-  if (!grids) {
-    if (!set.sheet_id) throw new Error('No Google Sheet linked yet (Admin → Settings)');
-    const all = await listTabs(env, set.sheet_id);
+  if (!grids || opts.tabTitles) {
+    if (!set.sheet_id && !opts.tabTitles) throw new Error('No Google Sheet linked yet (Admin → Settings)');
+    const all = opts.tabTitles || await listTabs(env, set.sheet_id); // tabTitles: tests only
     const titles = pickTabs(all, today);
-    // Nothing for this week: say which tab names the sheet has, so a renamed tab is easy to spot.
-    if (!titles.length) unreadable = `no week tab around ${today}; sheet tabs: ${all.slice(-6).map((t) => `"${t}"${tabStartDate(t) ? '' : ' (name not understood)'}`).join(', ')}`;
-    grids = await fetchGrids(env, set.sheet_id, titles);
+    // Is there a tab for THIS week? If not, the app shows an empty schedule, so say so (and tell the admins below).
+    const thisWeek = titles.some((t) => { const s0 = tabStartDate(t); return s0 <= today && s0 > addDays(today, -7); });
+    if (!thisWeek) unreadable = `no tab for this week (${today}); sheet tabs: ${all.slice(-6).map((t) => `"${t}"${tabStartDate(t) ? '' : ' (name not understood)'}`).join(', ')}`;
+    grids = opts.grids || await fetchGrids(env, set.sheet_id, titles);
   }
 
   const known = new Map(tabsRes.results.map((t) => [t.title, t]));
@@ -289,6 +290,15 @@ export async function runSync(env, opts = {}) {
 
   // queue alerts (sent by the every-minute job)
   const alerts = [];
+  // Missing week tab: warn the admins once a day so it's fixed before anyone notices a blank schedule.
+  if (unreadable && set.tab_alert_date !== today) {
+    const admins = (await db.prepare('select id from instructors where is_admin = 1 and active = 1').all()).results;
+    for (const a of admins) {
+      alerts.push({ id: a.id, html: `⚠️ <b>BMTC Roster can’t find this week’s tab</b>\n\nThe schedule will look empty until it’s fixed. Check the deployment sheet has a tab for this week, named like “28 Dec 26 - 03 Jan 27”.\n\n<i>${esc(unreadable)}</i>`,
+        push: JSON.stringify({ title: '⚠️ Roster: this week’s tab not found', body: 'The schedule will look empty. Check the week tab name in the deployment sheet.' }) });
+    }
+    w.push(db.prepare("insert into settings(key, value) values ('tab_alert_date', ?) on conflict(key) do update set value = excluded.value").bind(today));
+  }
   for (const [id, items] of perInstructor) { const m = changeMessage(env, items); alerts.push({ id, html: m.html, push: JSON.stringify(m.push) }); }
   for (const [id, groups] of icAlerts) {
     groups.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));

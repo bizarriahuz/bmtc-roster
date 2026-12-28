@@ -243,6 +243,16 @@ ok(!obx.some((o) => o.instructor_id === 'z' && /company’s FIs/.test(o.html)), 
   ok(f('02 Nov - 8 Nov 26') === '2026-11-02' && f('28 Dec - 03 Jan 27') === '2026-12-28' && f('28 Dec 26 - 03 Jan 27') === '2026-12-28'
     && f('18 Jan 27 - 24 Jan 27') === '2027-01-18' && f('Cancellations') === null, 'week tab names understood, with or without a start year'); }
 
+// ---- no tab for this week: admins are warned once a day ----
+await db.prepare('delete from outbox').run();
+await db.prepare("update instructors set is_admin = 1 where id = 'z'").run();
+r = await runSync(env, { grids: {}, tabTitles: ['Cancellations', `${addDays(today, 7).slice(8)} Mar 99 - x`] });
+let warn = await sql('select * from outbox');
+ok(/no tab for this week/.test(r.message) && warn.length >= 1 && warn.every((o) => /can’t find this week’s tab/.test(o.html)) && warn.some((o) => o.instructor_id === 'z'), 'missing week tab: admins warned (' + r.message.slice(0, 60) + ')');
+await db.prepare('delete from outbox').run();
+await runSync(env, { grids: {}, tabTitles: ['Cancellations'] });
+ok((await sql('select * from outbox')).length === 0, 'only once a day');
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 await dispose();
 process.exit(fails ? 1 : 0);
