@@ -236,13 +236,14 @@ async function viewMe() {
         return `<div style="margin-top:12px">
           <div class="coy">${head}</div>
           ${body}
-          ${co.length ? `<div class="row wrap" style="margin-top:8px;gap:4px"><span class="small muted">With</span>${co.map((o) => personChip(o.instructor_id, o.slots)).join('')}</div>` : ''}
+          ${a.company === 'BMTC' ? '' : `<div class="row wrap" style="margin-top:8px;gap:4px"><span class="chip me">You${a.slots ? a.slots.map((x) => `<span class="st ${x}">${SLOT_LABEL[x]}</span>`).join('') : ''}</span>${co.length ? `<span class="small muted">with</span>${co.map((o) => personChip(o.instructor_id, o.slots)).join('')}` : ''}</div>`}
         </div>`;
       }).join('') : (remarkByDate.get(date) ? '' : '<div class="note">Nothing on the roster.</div>')}
     </div>`;
 
   let html = '';
   if (!S.config.bot_username) html += '';
+  html += `<h1>${esc(S.me.name)}’s deployments</h1>`;
   html += dayCard(today, byDate.get(today) || [], true);
   const tom = sgToday(1);
   if (!byDate.has(tom)) html += dayCard(tom, [], false);
