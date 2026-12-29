@@ -155,8 +155,22 @@ function slotFromHeader(h) {
  *   unknown: [{date, company, cell, words}]
  * }
  */
-export function parseTab(grid, roster) {
+export function parseTab(grid, roster, marks = []) {
   const matcher = buildMatcher(roster);
+  const markAt = new Map(marks.map(([r, c, struck, note]) => [`${r},${c}`, { struck, note }]));
+  // A cell split into the text that still counts and the text that is struck out
+  const cell = (r, c) => {
+    const raw = String(G(r, c) ?? ''), m = markAt.get(`${r},${c}`);
+    if (!m || !raw.trim()) return { live: str(raw), gone: '', note: '' };
+    if (m.struck === true) return { live: '', gone: str(raw), note: m.note };
+    let live = '', gone = '', at = 0;
+    for (const [from, to] of m.struck) {
+      live += raw.slice(at, from) + ' '; gone += raw.slice(from, to) + ' '; at = to;
+      // "Amin(am) / Faizal(pm)" with only Faizal struck: his "(pm)" goes with him (after "&" it is shared, so it stays)
+      if (/(^|\/)\s*$/.test(raw.slice(0, from))) at += raw.slice(to).match(/^\s*\([^)]*\)/)?.[0].length || 0;
+    }
+    return { live: str(live + raw.slice(at)).replace(/^[\s\/,&]+|[\s\/,&]+$/g, ''), gone: str(gone), note: m.note };
+  };
   const G = (r, c) => (grid[r] && grid[r][c] !== undefined ? grid[r][c] : '');
   const nRows = grid.length;
   const nCols = Math.max(...grid.map((r) => r.length), 0);
@@ -221,7 +235,7 @@ export function parseTab(grid, roster) {
     if (/^staff remarks$/i.test(a)) {
       for (let rr = r; rr < next; rr++) {
         days.forEach((d) => {
-          const t = str(G(rr, d.col));
+          const t = cell(rr, d.col).live;
           if (!t) return;
           const p = parseNameCell(t, matcher);
           // "Ziv & Syasya (AL)" is leave for both of them
@@ -241,12 +255,18 @@ export function parseTab(grid, roster) {
       const slotCols = slotColsFor(di);
       const lessons = {};
       for (const { c, slot } of slotCols) {
-        const t = str(G(r, c));
+        const x = cell(r, c);
+        const t = x.live || (x.gone && cancelledText(x.gone, x.note));
         if (t) lessons[slot] = lessons[slot] ? `${lessons[slot]} / ${t}` : t;
       }
-      const dayNotes = [];
+      const dayNotes = [], struckOut = [];
       for (let rr = r; rr < end; rr++) {
-        const t = str(G(rr, d.col));
+        const { live: t, gone } = cell(rr, d.col);
+        // A struck-out name: that FI's slot is cancelled. (On the Reserves row it just means no longer on standby.)
+        if (gone && name !== 'Reserves') {
+          const whole = parseNameCell(str(G(rr, d.col)), matcher).people; // "Ariffin & Faiz(pm)": the slot may sit outside the struck part
+          for (const { id, slots } of parseNameCell(gone, matcher).people) struckOut.push({ id, slots: slots || whole.find((x) => x.id === id)?.slots || null, raw: str(G(rr, d.col)) });
+        }
         if (!t) continue;
         const p = parseNameCell(t, matcher);
         if (!p.people.length) {
@@ -270,7 +290,11 @@ export function parseTab(grid, roster) {
       }
       // Extra non-name rows inside slot columns (e.g. BMTC event details) — keep as notes
       for (let rr = r + 1; rr < end; rr++) {
-        for (const { c } of slotCols) { const t = str(G(rr, c)); if (t) dayNotes.push(t); }
+        for (const { c } of slotCols) { const t = cell(rr, c).live; if (t) dayNotes.push(t); }
+      }
+      for (const x of struckOut) {
+        if (assignments.some((a) => a.date === d.date && a.company === name && a.instructor_id === x.id)) continue; // also listed normally
+        assignments.push({ date: d.date, company: name, instructor_id: x.id, slots: x.slots, lessons, raw: x.raw, info: CANCELLED });
       }
       const here = assignments.filter((x) => x.date === d.date && x.company === name);
       for (const a of here) {
@@ -279,7 +303,7 @@ export function parseTab(grid, roster) {
           a.slots = a.slots.filter((s) => s !== (lessons.MID1 ? 'MID2' : 'MID1'));
         }
         // BMTC row = ad-hoc events: keep the time/venue lines with each person's entry
-        if (name === 'BMTC' && dayNotes.length) a.info = dayNotes.join(' · ');
+        if (name === 'BMTC' && dayNotes.length && a.info !== CANCELLED) a.info = dayNotes.join(' · ');
       }
       const hasAnyone = assignments.some((x) => x.date === d.date && x.company === name);
       if (!hasAnyone && Object.keys(lessons).length) dayNotes.push(...Object.entries(lessons).map(([s, t]) => `${SLOT_LABEL[s]}: ${t}`));
@@ -289,6 +313,14 @@ export function parseTab(grid, roster) {
 
   return { days, companies, assignments, notes, remarks, roster: rosterRows, unknown };
 }
+
+// ---- cancelled lessons and slots ----
+export const CANCELLED = '❌'; // a lesson text starts with it; an FI whose own name is struck out has it as `info`
+// "SOC 2" + note "Cancelled due to Cat 1" -> "❌ SOC 2: Cancelled due to Cat 1"
+function cancelledText(lesson, note) {
+  return `${CANCELLED} ${lesson}: ${/cancel|post\W?pon/i.test(note) ? note : `Cancelled${note ? ` (${note})` : ''}`}`;
+}
+export const lessonOff = (a, slot) => a.info === CANCELLED || String(a.lessons?.[slot] || '').startsWith(CANCELLED);
 
 // Stable key + comparable value for diffing
 export function assignmentKey(a) { return `${a.date}|${a.company}|${a.instructor_id}`; }
@@ -301,6 +333,9 @@ export function assignmentSig(a) {
 
 // Human description of what an instructor is doing in an assignment
 export function describe(a) {
+  const all = a.slots || SLOT_ORDER.filter((s) => a.lessons?.[s]);
+  const saidAlready = all.length && all.every((s) => String(a.lessons?.[s] || '').startsWith(CANCELLED));
+  if (a.info === CANCELLED && !saidAlready) return `${CANCELLED} Cancelled for you (${describe({ ...a, info: null })})`;
   if (a.company === 'BMTC') {
     const what = Object.values(a.lessons || {}).filter(Boolean).join(' / ') || 'Event';
     return `📌 ${what}${a.info ? ` (${a.info})` : ''}`;

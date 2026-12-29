@@ -50,6 +50,36 @@ export async function listTabs(env, sheetId) {
   return j.sheets.map((s) => s.properties.title);
 }
 
+// Struck-out cells of one tab, with their notes: [[row, col, true | [[from, to], ...], note], ...]
+// (true = the whole cell; ranges = only part of the text). The plain values call can't see strikethrough.
+export async function fetchMarks(env, sheetId, title) {
+  const t = await accessToken(env);
+  const q = new URLSearchParams({
+    ranges: `'${title.replace(/'/g, "''")}'!A1:AP180`,
+    fields: 'sheets(data(rowData(values(note,effectiveFormat(textFormat(strikethrough)),textFormatRuns(startIndex,format(strikethrough))))))',
+  });
+  const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}?${q}`, { headers: { Authorization: `Bearer ${t}` } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(`Strikethrough read failed (${r.status}): ${j.error?.message || ''}`);
+  return readMarks(j.sheets?.[0]?.data?.[0]?.rowData || []);
+}
+export function readMarks(rowData) {
+  const out = [];
+  rowData.forEach((row, r) => (row.values || []).forEach((v, c) => {
+    const whole = !!v.effectiveFormat?.textFormat?.strikethrough;
+    let struck = whole;
+    if (v.textFormatRuns?.length) {
+      // a run lasts until the next one; without its own setting it follows the cell
+      const runs = v.textFormatRuns.map((x) => [x.startIndex || 0, x.format?.strikethrough ?? whole]);
+      if (runs[0][0] > 0) runs.unshift([0, whole]);
+      const on = runs.map(([from, s], i) => s && [from, runs[i + 1]?.[0] ?? 1e6]).filter(Boolean);
+      struck = on.length === runs.length ? true : on.length ? on : false;
+    }
+    if (struck) out.push([r, c, struck, (v.note || '').replace(/\s+/g, ' ').trim().slice(0, 90)]);
+  }));
+  return out;
+}
+
 export async function fetchGrids(env, sheetId, titles) {
   if (!titles.length) return {};
   const t = await accessToken(env);

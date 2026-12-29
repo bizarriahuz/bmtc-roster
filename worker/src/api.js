@@ -179,7 +179,7 @@ async function act(req, env, db, action, body) {
     const dates = [...new Set(mineRows.map((a) => a.date))];
     if (dates.length) {
       const keys = new Set(mineRows.map((a) => `${a.date}|${a.company}`));
-      others = (await all(db, `select date, company, instructor_id, slots from assignments where date in (${inList(dates)}) and instructor_id <> ?`, ...dates, me.id))
+      others = (await all(db, `select date, company, instructor_id, slots, info from assignments where date in (${inList(dates)}) and instructor_id <> ?`, ...dates, me.id))
         .filter((o) => keys.has(`${o.date}|${o.company}`))
         .map((o) => ({ ...o, slots: o.slots ? JSON.parse(o.slots) : null }));
     }
@@ -295,7 +295,7 @@ async function act(req, env, db, action, body) {
       db.prepare('select key, value from settings'),
       db.prepare('select * from sync_log order by id desc limit 12'),
     ]);
-    const st = Object.fromEntries(s.results.filter((r) => r.key !== 'team_code').map((r) => [r.key, r.value]));
+    const st = Object.fromEntries(s.results.filter((r) => r.key !== 'team_code' && !r.key.startsWith('marks:')).map((r) => [r.key, r.value]));
     return { settings: st, log: l.results.map((x) => ({ ...x, ok: !!x.ok })), service_account: serviceAccountEmail(env), sheet_id: st.sheet_id };
   }
 

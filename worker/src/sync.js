@@ -1,6 +1,6 @@
 // Core sync: parse sheet tabs -> diff against stored schedule -> write -> queue alerts.
-import { parseTab, tabStartDate, diffAssignments, describe, SLOT_LABEL, SLOT_ORDER } from './parser.js';
-import { listTabs, fetchGrids } from './google.js';
+import { parseTab, tabStartDate, diffAssignments, describe, SLOT_LABEL, SLOT_ORDER, CANCELLED, lessonOff } from './parser.js';
+import { listTabs, fetchGrids, fetchMarks } from './google.js';
 import { sgDate, addDays, fmtDate, relDay, esc, APP_URL, getSetting, sha256, all, inList, nowIso, asAssignment } from './common.js';
 
 // Which tabs to read: weeks starting from 6 days ago up to 3 weeks ahead
@@ -11,6 +11,14 @@ const SETTLE_MAX_MIN = 15; // alert anyway if a tab keeps changing for this long
 export function pickTabs(titles, today = sgDate(0)) {
   const lo = addDays(today, -6), hi = addDays(today, 21);
   return titles.filter((t) => { const s = tabStartDate(t); return s && s >= lo && s <= hi; });
+}
+
+// Which tab's strikethrough to read on this check (turn = 5-minute counter)
+export function marksTurn(titles, today, turn) {
+  const near = [], later = [];
+  for (const t of titles) { const s = tabStartDate(t); if (s) (s <= addDays(today, 1) ? near : later).push(t); }
+  const list = turn % 2 && later.length ? later : near.length ? near : later;
+  return list[Math.floor(turn / 2) % list.length];
 }
 
 function lineFor(ch) {
@@ -37,7 +45,10 @@ export function changeMessage(env, items) {
   const lastMinute = items.some((i) => i.last_minute);
   const activated = items.some((i) => i.after?.activated);
   const leaveOnly = items.every((i) => i.company === 'Remark');
-  const lines = [activated ? '🚨 <b>You have been activated</b>' : leaveOnly ? '🌴 <b>Leave / off update</b>' : lastMinute ? '⚠️ <b>Last-minute schedule change</b>' : '📋 <b>Schedule change</b>', ''];
+  // something of theirs has just been struck out
+  const off = (a) => !!a && SLOT_ORDER.filter((s) => (!a.slots || a.slots.includes(s)) && a.lessons?.[s] && lessonOff(a, s)).length + (a.info === CANCELLED ? 1 : 0);
+  const cancelled = items.every((i) => i.kind === 'changed' && i.company !== 'Remark' && off(i.after) > off(i.before));
+  const lines = [activated ? '🚨 <b>You have been activated</b>' : leaveOnly ? '🌴 <b>Leave / off update</b>' : cancelled ? '❌ <b>Lesson cancelled</b>' : lastMinute ? '⚠️ <b>Last-minute schedule change</b>' : '📋 <b>Schedule change</b>', ''];
   for (const [date, list] of groupByDate(items)) {
     lines.push(`<b>${fmtDate(date)}${relDay(date)}</b>`);
     list.forEach((c) => lines.push(lineFor(c)));
@@ -46,7 +57,7 @@ export function changeMessage(env, items) {
   lines.push(`<a href="${APP_URL(env)}">Open roster</a>`);
   const first = items[0];
   const push = {
-    title: activated ? '🚨 Reserve activated' : leaveOnly ? '🌴 Leave / off update' : lastMinute ? '⚠️ Last-minute change' : 'Schedule change',
+    title: activated ? '🚨 Reserve activated' : leaveOnly ? '🌴 Leave / off update' : cancelled ? '❌ Lesson cancelled' : lastMinute ? '⚠️ Last-minute change' : 'Schedule change',
     body: items.length === 1
       ? `${fmtDate(first.date)}${relDay(first.date)} · ${first.company === 'Remark' ? (first.after?.text || 'remark removed') : `${first.company}: ${first.kind === 'removed' ? 'removed' : describe(first.after)}`}`
       : `${items.length} changes to your schedule`,
@@ -105,7 +116,7 @@ export async function runSync(env, opts = {}) {
   const [rosterRes, tabsRes, setRes, pinRes] = await db.batch([
     db.prepare('select id, name, aliases, active from instructors where active = 1'),
     db.prepare('select * from sheet_tabs'),
-    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version', 'tab_alert_date', 'held_alert') or key like 'pending:%'"),
+    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version', 'tab_alert_date', 'held_alert', 'marks_try') or key like 'pending:%' or key like 'marks:%'"),
     db.prepare('select distinct instructor_id from pins'),
   ]);
   const signedUp = new Set(pinRes.results.map((r) => r.instructor_id));
@@ -120,7 +131,7 @@ export async function runSync(env, opts = {}) {
   if (reparse) opts = { ...opts, force: true };
 
   let grids = opts.grids;
-  let unreadable = '';
+  let unreadable = '', markDone = false;
   if (!grids || opts.tabTitles) {
     if (!set.sheet_id && !opts.tabTitles) throw new Error('No Google Sheet linked yet (Admin → Settings)');
     const all = opts.tabTitles || await listTabs(env, set.sheet_id); // tabTitles: tests only
@@ -129,6 +140,34 @@ export async function runSync(env, opts = {}) {
     const thisWeek = titles.some((t) => { const s0 = tabStartDate(t); return s0 <= today && s0 > addDays(today, -7); });
     if (!thisWeek) unreadable = `no tab for this week (${today}); sheet tabs: ${all.slice(-6).map((t) => `"${t}"${tabStartDate(t) ? '' : ' (name not understood)'}`).join(', ')}`;
     grids = opts.grids || await fetchGrids(env, set.sheet_id, titles);
+  }
+
+  // Strikethrough comes from a second, heavier Google call, so read one tab per check: a tab that was just edited
+  // first, otherwise the week we're in every other time and the later weeks in turn. If it fails, the schedule
+  // itself carries on without it. Marks are positions, so they only count for the exact grid they were read with.
+  const plain = {}, marks = {}, stale = new Set();
+  let firstMarks = null;
+  for (const [t, g] of Object.entries(grids)) {
+    plain[t] = await sha256(JSON.stringify(g) + rosterSig);
+    const saved = set[`marks:${t}`] && JSON.parse(set[`marks:${t}`]);
+    marks[t] = saved?.m || [];
+    if (saved?.g !== plain[t]) stale.add(t);
+  }
+  const readMarksOf = opts.fetchMarks || (opts.grids ? null : (t) => fetchMarks(env, set.sheet_id, t)); // opts.fetchMarks: tests only
+  const turn = Math.floor(Date.now() / 300e3);
+  const died = set.marks_try && Date.now() - Date.parse(set.marks_try) < 3600e3; // the last try never finished: rest for an hour
+  const pick = readMarksOf && !died && (marksTurn([...stale], today, 0) || marksTurn(Object.keys(grids), today, turn));
+  if (pick) {
+    const put = db.prepare('insert into settings(key, value) values (?, ?) on conflict(key) do update set value = excluded.value');
+    await put.bind('marks_try', nowIso()).run();
+    try {
+      const m = await readMarksOf(pick);
+      const value = JSON.stringify({ g: plain[pick], m });
+      if (!set[`marks:${pick}`]) firstMarks = pick;
+      if (value !== set[`marks:${pick}`]) await put.bind(`marks:${pick}`, value).run();
+      marks[pick] = m; stale.delete(pick);
+    } catch (e) { console.error('strikethrough', e); }
+    markDone = true;
   }
 
   const known = new Map(tabsRes.results.map((t) => [t.title, t]));
@@ -140,19 +179,22 @@ export async function runSync(env, opts = {}) {
   const unknownAll = [];
 
   for (const [title, grid] of Object.entries(grids)) {
-    const hash = await sha256(JSON.stringify(grid) + rosterSig);
+    const hash = marks[title].length ? await sha256(plain[title] + JSON.stringify(marks[title])) : plain[title];
     let prev = known.get(title);
+    // First look at a tab's strikethrough: what is already struck out is old news, so take it in without alerts.
+    const quiet = title === firstMarks && marks[title].length > 0 && prev?.content_hash === plain[title];
     if (prev && prev.content_hash === hash && !opts.force) {
       if (set[`pending:${title}`]) settle.push(db.prepare('delete from settings where key = ?').bind(`pending:${title}`)); // edit was undone
       skipped++; continue;
     }
     // Wait until the planner has stopped editing: only act on a tab once it's the same on two checks in a row
     // (about 5 minutes apart), so a half-finished edit doesn't send "added" then "removed" alerts.
-    if (initialized && !opts.force && (!opts.grids || opts.settle)) {
+    if (initialized && !quiet && !opts.force && (!opts.grids || opts.settle)) {
       const [pHash, since] = (set[`pending:${title}`] || '').split('|');
       const firstSeen = pHash ? since : nowIso();
       const tooLong = Date.now() - Date.parse(firstSeen) > SETTLE_MAX_MIN * 60e3;
-      if (pHash !== hash && !tooLong) {
+      // an edited tab whose struck-out cells haven't been read again yet also waits
+      if ((pHash !== hash || (stale.has(title) && marks[title].length)) && !tooLong) {
         settle.push(db.prepare('insert into settings(key, value) values (?, ?) on conflict(key) do update set value = excluded.value')
           .bind(`pending:${title}`, `${hash}|${firstSeen}`));
         waiting++; continue;
@@ -160,7 +202,7 @@ export async function runSync(env, opts = {}) {
     }
     settle.push(db.prepare('delete from settings where key = ?').bind(`pending:${title}`));
 
-    const p = parseTab(grid, roster);
+    const p = parseTab(grid, roster, marks[title]);
     if (!p || !p.days.length) { held.push(`“${title.trim()}”: the header or date row is missing`); continue; }
     const dates = p.days.map((d) => d.date);
     const named = tabStartDate(title);
@@ -205,7 +247,7 @@ export async function runSync(env, opts = {}) {
     if (dates[dates.length - 1] >= today) unknownAll.push(...p.unknown);
 
     let diffs = [];
-    if (initialized) {
+    if (initialized && !quiet) {
       if (!prev) {
         // A brand-new week tab (even one added late, mid-week): send each person their week, not dozens of "added" alerts
         for (const r of roster) {
@@ -245,7 +287,7 @@ export async function runSync(env, opts = {}) {
         const slotsOf = (a) => (a?.slots ? a.slots.map((x) => SLOT_LABEL[x]).join('/') : 'all day');
         for (const [k, ds] of byCell) {
           const [date, company] = k.split('|');
-          const now = p.assignments.filter((a) => a.date === date && a.company === company);
+          const now = p.assignments.filter((a) => a.date === date && a.company === company && a.info !== CANCELLED);
           if (!now.length) continue; // emptied / NO PT: everyone moved already hears about it
           const ic = now[0].instructor_id;
           if (!signedUp.has(ic)) continue;
@@ -255,10 +297,12 @@ export async function runSync(env, opts = {}) {
             if (d.instructor_id === ic) continue; // their own move comes in their own alert
             if (d.type === 'added') lines.push(`➕ ${nm(d.instructor_id)} joined (${slotsOf(d.after)})`);
             else if (d.type === 'removed') lines.push(`➖ ${nm(d.instructor_id)} no longer with you`);
+            else if (d.after.info === CANCELLED && d.before.info !== CANCELLED) lines.push(`➖ ${nm(d.instructor_id)} struck out (cancelled)`);
+            else if (d.before.info === CANCELLED && d.after.info !== CANCELLED) lines.push(`➕ ${nm(d.instructor_id)} back on (${slotsOf(d.after)})`);
             else if (slotsOf(d.before) !== slotsOf(d.after)) lines.push(`🔁 ${nm(d.instructor_id)}: ${slotsOf(d.before)} → <b>${slotsOf(d.after)}</b>`);
           }
           if (!lines.length) continue;
-          const was = old.filter((a) => a.date === date && a.company === company).length;
+          const was = old.filter((a) => a.date === date && a.company === company && a.info !== CANCELLED).length;
           if (!icAlerts.has(ic)) icAlerts.set(ic, []);
           icAlerts.get(ic).push({ date, company, was, now, lines, last_minute: date <= tomorrow });
         }
@@ -281,6 +325,8 @@ export async function runSync(env, opts = {}) {
   }
 
   const w = [...settle];
+  if (markDone) w.push(db.prepare("delete from settings where key = 'marks_try'"));
+  for (const k of Object.keys(set)) if (k.startsWith('marks:') && !(k.slice(6) in grids) && Object.keys(grids).length) w.push(db.prepare('delete from settings where key = ?').bind(k)); // past weeks
   // unmatched words -> admin review list
   if (unknownAll.length) {
     const agg = new Map();

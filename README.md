@@ -12,7 +12,7 @@ Watches the BMTC deployment Google Sheet, mirrors it into a database, and alerts
     07:00 AM, 09:00 Mid 1, 12:00 Mid 2, 14:00 PM: "check the group for your lesson timing" to those on that slot
   - `schema.sql` – database tables (safe to run again)
   - `migrate/` – one-off copy of people, PINs and alert settings from the old Supabase project
-- `test/` – parser tests against an exported .xlsx; `worker/test/local.mjs` – end-to-end test on a local database
+- `test/` – parser tests against an exported .xlsx; `worker/test/local.mjs` – end-to-end test on a local database; `worker/test/trial.mjs` – mock trial with 100 simulated FIs
 
 Worker secrets (Cloudflare → Workers & Pages → bmtc-roster-api → Settings → Variables and Secrets):
 `TELEGRAM_BOT_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_JSON`.

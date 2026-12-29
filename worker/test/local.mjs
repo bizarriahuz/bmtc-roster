@@ -253,6 +253,54 @@ await db.prepare('delete from outbox').run();
 await runSync(env, { grids: {}, tabTitles: ['Cancellations'] });
 ok((await sql('select * from outbox')).length === 0, 'only once a day');
 
+// ---- struck out = cancelled ----
+{ const { readMarks } = await import('../src/google.js');
+  const F = (s) => ({ effectiveFormat: { textFormat: { strikethrough: s } } });
+  const m = readMarks([{ values: [{}, { ...F(true), note: 'Cancelled\n<24hrs' }] }, {}, { values: [
+    { ...F(false), textFormatRuns: [{ format: { strikethrough: true } }, { startIndex: 7, format: {} }] },
+    { ...F(true), textFormatRuns: [{ format: {} }, { startIndex: 4, format: { strikethrough: false } }] }, { ...F(false), note: 'STADIUM' }] }]);
+  ok(JSON.stringify(m) === JSON.stringify([[0, 1, true, 'Cancelled <24hrs'], [2, 0, [[0, 7]], ''], [2, 1, [[0, 4]], '']]), 'struck cells, parts and notes read from Google’s format: ' + JSON.stringify(m));
+
+  await db.prepare('delete from outbox').run();
+  await db.prepare("delete from settings where key like 'marks%' or key like 'pending:%'").run();
+  await db.prepare('delete from sheet_tabs').run(); await db.prepare('delete from assignments').run();
+  await db.prepare("insert or ignore into pins(instructor_id, pin_hash) values ('h','x')").run().catch(() => {});
+  const mk = (extra) => { const [t, g] = week(today, { Alpha: [['Haziq / Wesley AM', 'IPPT 1', 'Swim'], ['Keith AM & Wesley PM', 'SOC 2 / IPPT 3', 'Run']], Bravo: [['Zuhair AM', 'Gym']] }); if (extra) g.splice(2, 0, ['', '']); return [t, g]; };
+  const [t, g] = mk();
+  const go = async (marks, grid = g, o = {}) => { await db.prepare('delete from outbox').run(); r = await runSync(env, { grids: { [t]: grid }, fetchMarks: async () => { if (marks instanceof Error) throw marks; return marks; }, ...o }); return sql('select * from outbox'); };
+  const get = async (id, day = 0) => { const x = (await sql('select * from assignments where instructor_id = ? and date = ?', id, addDays(today, day)))[0]; return x && { ...x, lessons: JSON.parse(x.lessons) }; };
+  await runSync(env, { grids: { [t]: g } });
+  let o = await go([[2, 3, true, 'Cancelled due to Cat 1']]);
+  ok(o.length === 0 && (await get('h')).lessons.AM === '❌ IPPT 1: Cancelled due to Cat 1', 'first look: already-struck lesson shown as cancelled, no alerts');
+  o = await go([]); ok(o.length === 2 && (await get('h')).lessons.AM === 'IPPT 1', 'strike removed: lesson back on, FIs told');
+  o = await go([[2, 3, true, '']]);
+  ok(o.length === 2 && o.every((x) => /Lesson cancelled/.test(x.html) && /IPPT 1: Cancelled/.test(x.html)), 'lesson struck out: its FIs get "Lesson cancelled"');
+  await db.prepare('delete from outbox').run();
+  ok((await queueTimingCheck(env, 'AM')).people === 1, '7am check skips the cancelled lesson (only Zuhair, Bravo)');
+  o = await go([[2, 3, true, 'TKPS']]); ok((await get('h')).lessons.AM === '❌ IPPT 1: Cancelled (TKPS)', 'a venue note on a struck lesson is kept');
+  o = await go([[2, 8, [[0, 8]], '']]); ok((await get('k', 1)).lessons.AM === 'IPPT 3', 'part of a lesson struck: only that part goes');
+  o = await go([[2, 7, [[0, 8]], '']]);
+  ok((await get('k', 1)).info === '❌' && JSON.parse((await get('k', 1)).slots)[0] === 'AM' && !(await get('w', 1)).info, 'one name struck in a shared cell: only that FI is off');
+  ok(o.some((x) => x.instructor_id === 'k' && /Cancelled for you/.test(x.html)), 'that FI is told');
+  { const { parseTab } = await import('../src/parser.js');
+    const [, gx] = week(today, { Alpha: [['Haziq(am) / Keith(pm)', 'Run', 'Swim']] });
+    const as = parseTab(gx, [{ id: 'h', name: 'Haziq', aliases: [], active: true }, { id: 'k', name: 'Keith', aliases: [], active: true }], [[2, 2, [[12, 17]], '']]).assignments;
+    ok(as.length === 2 && as.find((x) => x.instructor_id === 'h').slots.join() === 'AM' && as.find((x) => x.instructor_id === 'k').slots.join() === 'PM', 'a struck name takes its own "(pm)" with it'); }
+  // a row inserted above moves everything: old positions must not land on another lesson
+  const [, g2x] = mk(true);
+  const err = console.error; console.error = () => {};
+  await go([[2, 3, true, '']], g);
+  o = await go(new Error('Google down'), g2x, { settle: true }); o = await go(new Error('Google down'), g2x, { settle: true });
+  console.error = err;
+  ok(o.length === 0 && r.ok && (await get('h')).lessons.AM.startsWith('❌'), 'row inserted while formatting can’t be read: sync carries on, tab waits, no false alerts');
+  await go([[3, 3, true, '']], g2x, { settle: true }); o = await go([[3, 3, true, '']], g2x, { settle: true });
+  ok(o.length === 0 && (await get('h')).lessons.AM.startsWith('❌'), 'read again: still cancelled, nobody alerted');
+  await db.prepare("insert or replace into settings(key, value) values ('marks_try', ?)").bind(new Date().toISOString()).run();
+  let called = 0; await runSync(env, { grids: { [t]: g2x }, fetchMarks: async () => { called++; return []; } });
+  ok(!called, 'after a formatting read that never finished, it rests for an hour');
+  await db.prepare("delete from settings where key like 'marks%'").run();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 await dispose();
 process.exit(fails ? 1 : 0);

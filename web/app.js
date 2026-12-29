@@ -20,9 +20,12 @@ function fmt(iso, long) { const d = new Date(iso + 'T00:00:00Z'); return long ? 
 function rel(iso) { return iso === sgToday() ? 'Today' : iso === sgToday(1) ? 'Tomorrow' : iso === sgToday(-1) ? 'Yesterday' : ''; }
 function ago(ts) { const s = (Date.now() - new Date(ts)) / 1000; if (s < 90) return 'just now'; if (s < 3600) return `${Math.round(s / 60)} min ago`; if (s < 86400) return `${Math.round(s / 3600)} h ago`; return `${Math.round(s / 86400)} d ago`; }
 function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 3200); }
+const OFF = '❌'; // starts a cancelled lesson's text; an FI whose own name is struck out has it as info
 function describe(a) {
   if (!a) return '';
   if (a.text) return a.text; // staff remark (leave / OIL / MC)
+  const all = a.slots || SLOTS.filter((s) => a.lessons?.[s]);
+  if (a.info === OFF && !(all.length && all.every((s) => a.lessons?.[s]?.startsWith(OFF)))) return `${OFF} Cancelled for you (${describe({ ...a, info: null })})`;
   if (a.company === 'BMTC') return `${Object.values(a.lessons || {}).filter(Boolean).join(' / ') || 'Event'}${a.info ? ` (${a.info})` : ''}`;
   if (a.company === 'Reserves') return `Reserve standby ${a.slots ? a.slots.map((x) => SLOT_LABEL[x]).join('/') : 'all day'}`;
   const rel = a.slots || SLOTS.filter((s) => a.lessons?.[s]);
@@ -183,6 +186,10 @@ function slotRow(lessons, mySlots, highlightAll) {
   return `<div class="slots">${used.map((s) => {
     const mine = !mySlots || mySlots.includes(s);
     const cls = highlightAll ? (mine ? 'mine' : 'dim') : '';
+    if (lessons?.[s]?.startsWith(OFF)) {
+      const [, name, why] = lessons[s].match(/^❌ (.*?): (.*)$/) || [, lessons[s].slice(1).trim(), 'Cancelled'];
+      return `<span class="slot off ${cls}"><b>${SLOT_LABEL[s]}</b><s>${esc(name)}</s> ❌ ${esc(why)}</span>`;
+    }
     return `<span class="slot ${s} ${cls}"><b>${SLOT_LABEL[s]}</b>${esc(lessons?.[s] || '—')}</span>`;
   }).join('')}</div>`;
 }
@@ -202,10 +209,10 @@ function noteCat(t) {
   if (/enlist|camp|ifc|field|route march|graduation|pop\b|ippt/.test(x)) return 'cat-ev';
   return '';
 }
-function personChip(id, slots) {
+function personChip(id, slots, info) {
   const p = S.byId.get(id);
   const label = p ? p.name : '?';
-  return `<span class="chip ${id === S.me.id ? 'me' : ''}">${esc(label)}${slots ? slots.map((s) => `<span class="st ${s}">${SLOT_LABEL[s]}</span>`).join('') : ''}</span>`;
+  return `<span class="chip ${id === S.me.id ? 'me' : ''} ${info === OFF ? 'gone' : ''}">${esc(label)}${slots ? slots.map((s) => `<span class="st ${s}">${SLOT_LABEL[s]}</span>`).join('') : ''}</span>`;
 }
 
 // ---------- My roster ----------
@@ -229,14 +236,15 @@ async function viewMe() {
         const own = a.slots ? Object.fromEntries(Object.entries(a.lessons || {}).filter(([k]) => a.slots.includes(k))) : a.lessons;
         const head = a.company === 'BMTC' ? '📌 Event' : a.company === 'Reserves' ? '🟡 Reserve standby' : esc(a.company);
         const body = a.company === 'BMTC'
-          ? `<div style="margin-top:6px"><b>${esc(Object.values(a.lessons || {}).filter(Boolean).join(' / ') || 'Event')}</b>${a.info ? `<div class="small muted">${esc(a.info)}</div>` : ''}</div>`
+          ? `<div style="margin-top:6px"><b>${esc(Object.values(a.lessons || {}).filter(Boolean).join(' / ') || 'Event')}</b>${a.info && a.info !== OFF ? `<div class="small muted">${esc(a.info)}</div>` : ''}</div>`
           : a.company === 'Reserves'
             ? `<div class="slots">${(a.slots || SLOTS).map((x) => `<span class="slot ${x} mine"><b>${SLOT_LABEL[x]}</b>standby</span>`).join('')}</div><div class="small muted">You'll get an alert if you're activated.</div>`
             : slotRow(own, a.slots, false);
         return `<div style="margin-top:12px">
           <div class="coy">${head}</div>
+          ${a.info === OFF ? '<div style="margin-top:8px"><span class="chip bad">❌ Your name is struck out: cancelled for you</span></div>' : ''}
           ${body}
-          <div class="row wrap" style="margin-top:8px;gap:4px"><span class="chip me">You${a.slots ? a.slots.map((x) => `<span class="st ${x}">${SLOT_LABEL[x]}</span>`).join('') : ''}</span>${co.length ? `<span class="small muted">with</span>${co.map((o) => personChip(o.instructor_id, o.slots)).join('')}` : ''}</div>
+          <div class="row wrap" style="margin-top:8px;gap:4px"><span class="chip me ${a.info === OFF ? 'gone' : ''}">You${a.slots ? a.slots.map((x) => `<span class="st ${x}">${SLOT_LABEL[x]}</span>`).join('') : ''}</span>${co.length ? `<span class="small muted">with</span>${co.map((o) => personChip(o.instructor_id, o.slots, o.info)).join('')}` : ''}</div>
         </div>`;
       }).join('') : (remarkByDate.get(date) ? '' : '<div class="note">Nothing on the roster.</div>')}
     </div>`;
@@ -296,7 +304,7 @@ async function viewGrid() {
     html += `<div class="card ${isMine ? 'today' : ''}">
       <div class="row between"><span class="coy">${isRes ? '🟡 Reserves' : isEvt ? '📌 BMTC events' : esc(c.name)}</span><span class="small muted">${isRes || isEvt ? '' : esc(c.school || '')}</span></div>
       ${list.length && !isRes ? slotRow(lessons, null, false) : ''}
-      ${list.length ? `<div class="row wrap" style="gap:4px;margin-top:8px">${list.sort((x, y) => (S.byId.get(x.instructor_id)?.name || '').localeCompare(S.byId.get(y.instructor_id)?.name || '')).map((a) => personChip(a.instructor_id, a.slots)).join('')}</div>` : ''}
+      ${list.length ? `<div class="row wrap" style="gap:4px;margin-top:8px">${list.sort((x, y) => (S.byId.get(x.instructor_id)?.name || '').localeCompare(S.byId.get(y.instructor_id)?.name || '')).map((a) => personChip(a.instructor_id, a.slots, a.info)).join('')}</div>` : ''}
       ${note ? (isRes ? `<div style="margin-top:8px"><span class="chip cat cat-mc">Short of manpower: ${esc(note.text)}</span></div>`
         : noteCat(note.text) ? `<div style="margin-top:8px"><span class="chip cat ${noteCat(note.text)}">${esc(note.text)}</span></div>` : `<div class="note">${esc(note.text)}</div>`) : ''}
     </div>`;
