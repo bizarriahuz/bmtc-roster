@@ -4,8 +4,8 @@ import { listTabs, fetchGrids } from './google.js';
 import { sgDate, addDays, fmtDate, relDay, esc, APP_URL, getSetting, sha256, all, inList, nowIso, asAssignment } from './common.js';
 
 // Which tabs to read: weeks starting from 6 days ago up to 3 weeks ahead
-export const PARSER_VERSION = '4'; // 2026-12-28: 2027 tab names "28 Dec 26 - 03 Jan 27"
-// was 3: // 2026-11-24: slots glued to names ("AzfarPM")
+// Bump when the parser reads the same sheet differently: the next sync then re-reads everything without sending alerts.
+export const PARSER_VERSION = '5'; // 2026-12-29: "Mid AM" / "Mid PM" are Mid 1 / Mid 2
 const SETTLE_MAX_MIN = 15; // alert anyway if a tab keeps changing for this long
 
 export function pickTabs(titles, today = sgDate(0)) {
@@ -105,7 +105,7 @@ export async function runSync(env, opts = {}) {
   const [rosterRes, tabsRes, setRes, pinRes] = await db.batch([
     db.prepare('select id, name, aliases, active from instructors where active = 1'),
     db.prepare('select * from sheet_tabs'),
-    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version', 'tab_alert_date') or key like 'pending:%'"),
+    db.prepare("select key, value from settings where key in ('initialized', 'sheet_id', 'parser_version', 'tab_alert_date', 'held_alert') or key like 'pending:%'"),
     db.prepare('select distinct instructor_id from pins'),
   ]);
   const signedUp = new Set(pinRes.results.map((r) => r.instructor_id));
@@ -136,11 +136,12 @@ export async function runSync(env, opts = {}) {
   const newWeek = new Map();       // id -> {title, list}
   let totalChanges = 0, parsedTabs = 0, skipped = 0, waiting = 0;
   const settle = [];
+  const held = []; // tabs that look broken: keep the last good schedule and tell the admins
   const unknownAll = [];
 
   for (const [title, grid] of Object.entries(grids)) {
     const hash = await sha256(JSON.stringify(grid) + rosterSig);
-    const prev = known.get(title);
+    let prev = known.get(title);
     if (prev && prev.content_hash === hash && !opts.force) {
       if (set[`pending:${title}`]) settle.push(db.prepare('delete from settings where key = ?').bind(`pending:${title}`)); // edit was undone
       skipped++; continue;
@@ -160,11 +161,21 @@ export async function runSync(env, opts = {}) {
     settle.push(db.prepare('delete from settings where key = ?').bind(`pending:${title}`));
 
     const p = parseTab(grid, roster);
-    if (!p || !p.days.length) continue;
-    parsedTabs++;
+    if (!p || !p.days.length) { held.push(`“${title.trim()}”: the header or date row is missing`); continue; }
     const dates = p.days.map((d) => d.date);
+    const named = tabStartDate(title);
+    if (named && named !== dates[0]) { held.push(`“${title.trim()}”: the dates inside start on ${fmtDate(dates[0])}, not ${fmtDate(named)}`); continue; }
+    // Same week under a different tab name = renamed, not a new week.
+    const renamed = !prev && tabsRes.results.find((t) => t.start_date === dates[0] && !(t.title in grids));
+    if (renamed) prev = renamed;
 
     const old = (await all(db, `select date, company, instructor_id, slots, lessons, info from assignments where date in (${inList(dates)})`, ...dates)).map(asAssignment);
+    // Everyone gone at once is almost always an accident (tab cleared or half pasted), not a real change.
+    if (initialized && prev && !opts.force && !p.assignments.length && old.filter((a) => a.date >= today).length >= 10) {
+      held.push(`“${title.trim()}”: every name has disappeared`); continue;
+    }
+    parsedTabs++;
+    if (renamed) settle.push(db.prepare('delete from sheet_tabs where title = ?').bind(renamed.title));
     const oldRemarks = await all(db, `select date, instructor_id, text from remarks where date in (${inList(dates)})`, ...dates);
 
     // Replace those dates with the freshly parsed data, in one transaction.
@@ -290,6 +301,15 @@ export async function runSync(env, opts = {}) {
 
   // queue alerts (sent by the every-minute job)
   const alerts = [];
+  const heldKey = `${today}|${held.join('; ')}`;
+  if (held.length && set.held_alert !== heldKey) {
+    const admins = (await db.prepare('select id from instructors where is_admin = 1 and active = 1').all()).results;
+    for (const a of admins) {
+      alerts.push({ id: a.id, html: `⚠️ <b>Please check the deployment sheet</b>\n\n${held.map((h) => `• ${esc(h)}`).join('\n')}\n\nThe app is keeping the last good schedule for that week and nobody else has been alerted. It carries on by itself once the sheet is fixed.`,
+        push: JSON.stringify({ title: '⚠️ Please check the deployment sheet', body: held.join('; ') }) });
+    }
+    w.push(db.prepare("insert into settings(key, value) values ('held_alert', ?) on conflict(key) do update set value = excluded.value").bind(heldKey));
+  }
   // Missing week tab: warn the admins once a day so it's fixed before anyone notices a blank schedule.
   if (unreadable && set.tab_alert_date !== today) {
     const admins = (await db.prepare('select id from instructors where is_admin = 1 and active = 1').all()).results;
@@ -315,7 +335,7 @@ export async function runSync(env, opts = {}) {
     w.push(db.prepare("insert into settings(key, value) values ('initialized', 'true') on conflict(key) do update set value = 'true'"));
     w.push(db.prepare("insert into settings(key, value) values ('parser_version', ?) on conflict(key) do update set value = excluded.value").bind(PARSER_VERSION));
   }
-  const msg = unreadable || `${parsedTabs} tab(s) updated, ${skipped} unchanged${waiting ? `, ${waiting} still being edited` : ''}, ${totalChanges} change(s), ${notified} person(s) notified`;
+  const msg = unreadable || (held.length ? `CHECK SHEET, keeping last good schedule: ${held.join('; ')}. ` : '') + `${parsedTabs} tab(s) updated, ${skipped} unchanged${waiting ? `, ${waiting} still being edited` : ''}, ${totalChanges} change(s), ${notified} person(s) notified`;
   const setS = db.prepare('insert into settings(key, value) values (?, ?) on conflict(key) do update set value = excluded.value');
   w.push(setS.bind('last_sync_at', nowIso()), setS.bind('last_sync_status', 'ok: ' + msg));
   if (parsedTabs || totalChanges) w.push(db.prepare('insert into sync_log(ok, message, changes) values (1, ?, ?)').bind(msg, totalChanges));

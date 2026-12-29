@@ -20,6 +20,8 @@ export function serialToISO(n) {
   return d.toISOString().slice(0, 10);
 }
 
+const shift = (iso, n) => new Date(Date.parse(iso + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+
 function cellDate(v) {
   if (typeof v === 'number' && v > 30000 && v < 80000) return serialToISO(v);
   if (v instanceof Date) return v.toISOString().slice(0, 10);
@@ -79,7 +81,9 @@ export function parseNameCell(text, matcher) {
   // split "mid1"/"mid 1" etc. into tokens
   const prepared = raw
     .replace(/mid\s*([12])/gi, ' mid$1 ')
-    .replace(/mid(am|pm)\b/gi, ' mid $1 ')
+    // "Mid AM" / "Mid PM" are the team's names for Mid 1 / Mid 2. ("AM/Mid" and "Mid/PM", with a slash, are two slots.)
+    .replace(/mid\s*am\b/gi, ' mid1 ')
+    .replace(/mid\s*pm\b/gi, ' mid2 ')
     .replace(/[\/,&()+]|\band\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -134,8 +138,8 @@ function slotFromHeader(h) {
   const s = str(h).toLowerCase().replace(/\s+/g, '');
   if (s === 'am') return 'AM';
   if (s === 'pm') return 'PM';
-  if (s === 'mid1') return 'MID1';
-  if (s === 'mid2') return 'MID2';
+  if (s === 'mid1' || s === 'midam') return 'MID1';
+  if (s === 'mid2' || s === 'midpm') return 'MID2';
   return null;
 }
 
@@ -177,8 +181,12 @@ export function parseTab(grid, roster) {
 
   // Dates: the row under the header (or the next row that has a date under the first day col)
   let dateRow = hdr + 1;
-  while (dateRow < hdr + 4 && !cellDate(G(dateRow, dayCols[0]))) dateRow++;
-  const days = dayCols.map((c) => ({ col: c, date: cellDate(G(dateRow, c)) })).filter((d) => d.date);
+  while (dateRow < hdr + 4 && !dayCols.some((c) => cellDate(G(dateRow, c)))) dateRow++;
+  // The day columns are consecutive, so a date cell that is blank, typed as text or wrong is worked out from the others.
+  const votes = new Map();
+  dayCols.forEach((c, i) => { const d = cellDate(G(dateRow, c)); if (d) { const s = shift(d, -i); votes.set(s, (votes.get(s) || 0) + 1); } });
+  const first = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const days = first ? dayCols.map((c, i) => ({ col: c, date: shift(first, i) })) : [];
   const slotColsFor = (dayIdx) => {
     const start = days[dayIdx].col + 1;
     const end = dayIdx + 1 < days.length ? days[dayIdx + 1].col : start + 4;
@@ -216,15 +224,16 @@ export function parseTab(grid, roster) {
           const t = str(G(rr, d.col));
           if (!t) return;
           const p = parseNameCell(t, matcher);
-          remarks.push({ date: d.date, instructor_id: p.people[0]?.id || null, text: t });
+          // "Ziv & Syasya (AL)" is leave for both of them
+          for (const id of p.people.length ? p.people.map((x) => x.id) : [null]) remarks.push({ date: d.date, instructor_id: id, text: t });
         });
       }
       continue;
     }
     if (NOT_BLOCK.test(a)) continue;
 
-    // A company / duty block. Limit to 8 rows so stray rows far below don't attach.
-    const end = Math.min(next, r + 8);
+    // A company / duty block. Limit to 15 rows so stray rows far below don't attach.
+    const end = Math.min(next, r + 15);
     const name = a;
     companies.push({ name, school: name === 'BMTC' || name === 'Reserves' ? 'BMTC' : school, order: order++ });
 

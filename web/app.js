@@ -236,7 +236,7 @@ async function viewMe() {
         return `<div style="margin-top:12px">
           <div class="coy">${head}</div>
           ${body}
-          ${a.company === 'BMTC' ? '' : `<div class="row wrap" style="margin-top:8px;gap:4px"><span class="chip me">You${a.slots ? a.slots.map((x) => `<span class="st ${x}">${SLOT_LABEL[x]}</span>`).join('') : ''}</span>${co.length ? `<span class="small muted">with</span>${co.map((o) => personChip(o.instructor_id, o.slots)).join('')}` : ''}</div>`}
+          <div class="row wrap" style="margin-top:8px;gap:4px"><span class="chip me">You${a.slots ? a.slots.map((x) => `<span class="st ${x}">${SLOT_LABEL[x]}</span>`).join('') : ''}</span>${co.length ? `<span class="small muted">with</span>${co.map((o) => personChip(o.instructor_id, o.slots)).join('')}` : ''}</div>
         </div>`;
       }).join('') : (remarkByDate.get(date) ? '' : '<div class="note">Nothing on the roster.</div>')}
     </div>`;
@@ -556,7 +556,11 @@ async function admSetup() {
   };
   document.getElementById('sync').onclick = async (e) => {
     e.target.disabled = true; e.target.textContent = 'Syncing…';
-    try { const r = await api('sync-now'); toast(r.message); } catch (err) { toast(err.message); }
+    try {
+      let r = await api('sync-now');
+      if (/every name has disappeared/.test(r.message) && confirm('Every name has disappeared from a week in the sheet, so the app kept the last good schedule.\n\nWas that week cleared on purpose? OK clears it here too and tells everyone affected.')) r = await api('sync-now', { force: true });
+      toast(r.message);
+    } catch (err) { toast(err.message); }
     admSetup();
   };
   document.getElementById('bot').onclick = async () => {

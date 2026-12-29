@@ -84,12 +84,16 @@ export async function ensureSecrets(db) {
 // ---------- Telegram ----------
 export async function tg(env, method, payload) {
   if (!env.TELEGRAM_BOT_TOKEN) return { ok: false, description: 'TELEGRAM_BOT_TOKEN not set' };
-  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return r.json().catch(() => ({ ok: false }));
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return await r.json().catch(() => ({ ok: false, error_code: r.status }));
+  } catch (e) {
+    return { ok: false, error_code: 0, description: String(e?.message || e) }; // connection dropped
+  }
 }
 export const sendTelegram = (env, chat_id, html, extra = {}) =>
   tg(env, 'sendMessage', { chat_id, text: html, parse_mode: 'HTML', disable_web_page_preview: true, ...extra });
@@ -105,15 +109,18 @@ export async function makeSender(env, budget = 40) {
   const gone = [];
   const s = {
     left: budget,
+    retry: false, // the last Telegram message failed for a passing reason (connection, "slow down", server error)
     // Send to one instructor on every channel they have switched on. html = Telegram text; push = {title, body}
     async notify(instructorId, html, push, contact, subs) {
       if (contact === undefined) contact = await first(db, 'select * from contacts where instructor_id = ?', instructorId);
       if (subs === undefined) subs = await all(db, 'select * from push_subscriptions where instructor_id = ?', instructorId);
       let ok = false;
+      s.retry = false;
       if (contact?.telegram_chat_id && contact.notify_telegram) {
         s.left--;
         const r = await sendTelegram(env, contact.telegram_chat_id, html);
         ok = ok || !!r.ok;
+        s.retry = !r.ok && (!r.error_code || r.error_code === 429 || r.error_code >= 500);
       }
       if (push && vapid && (!contact || contact.notify_push)) {
         for (const sub of subs) {
@@ -164,16 +171,18 @@ export async function drainOutbox(env, budget = 35) {
   ]);
   const cBy = new Map(contacts.results.map((c) => [c.instructor_id, c]));
   const s = await makeSender(env, budget);
-  const done = [];
+  const done = [], again = [];
   for (const j of jobs) {
     const mine = subs.results.filter((x) => x.instructor_id === j.instructor_id);
     const c = cBy.get(j.instructor_id) || null;
     const cost = (c?.telegram_chat_id && c.notify_telegram ? 1 : 0) + mine.length;
     if (cost > s.left) break;                                 // the rest go next minute
-    done.push(j.id);
     await s.notify(j.instructor_id, j.html, j.push ? JSON.parse(j.push) : null, c, mine);
+    (s.retry ? again : done).push(j.id);
   }
   if (done.length) await run(db, `delete from outbox where id in (${inList(done)})`, ...done);
+  // Telegram gets another go next minute; the phone notification already went, so it isn't repeated.
+  if (again.length) await run(db, `update outbox set push = null where id in (${inList(again)})`, ...again);
   await s.finish();
   return done.length;
 }
