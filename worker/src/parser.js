@@ -256,7 +256,7 @@ export function parseTab(grid, roster, marks = []) {
       const lessons = {};
       for (const { c, slot } of slotCols) {
         const x = cell(r, c);
-        const t = x.live || (x.gone && cancelledText(x.gone, x.note));
+        const t = x.live || (x.gone && struckText(x.gone, x.note));
         if (t) lessons[slot] = lessons[slot] ? `${lessons[slot]} / ${t}` : t;
       }
       const dayNotes = [], struckOut = [];
@@ -314,13 +314,40 @@ export function parseTab(grid, roster, marks = []) {
   return { days, companies, assignments, notes, remarks, roster: rosterRows, unknown };
 }
 
-// ---- cancelled lessons and slots ----
-export const CANCELLED = '❌'; // a lesson text starts with it; an FI whose own name is struck out has it as `info`
-// "SOC 2" + note "Cancelled due to Cat 1" -> "❌ SOC 2: Cancelled due to Cat 1"
-function cancelledText(lesson, note) {
-  return `${CANCELLED} ${lesson}: ${/cancel|post\W?pon/i.test(note) ? note : `Cancelled${note ? ` (${note})` : ''}`}`;
+// ---- struck-out lessons and slots ----
+// A struck-out lesson's text starts with one of these. Swapped: there is still a lesson to run. Moved / cancelled: nothing in this slot.
+export const CANCELLED = '❌'; // also the `info` of an FI whose own name is struck out
+export const MOVED = '📅', SWAPPED = '🔁';
+
+// What a note says happened to a struck-out lesson. Notes pile up over time, so the last thing it says wins:
+// "Cancelled. Changed to ST" -> swapped to ST; "Change fm p7-8 to p9-10. Cancelled" -> cancelled.
+export function readNote(note) {
+  const END = String.raw`(?=\s*(?:\bdue\b|\bas\b|\bconfirm|\bcomfirm|\bupdated\b|\bsign|\bself\b|\bcancel|\bfm\b|[,;<(]|\.(?:\s|$)|$))`;
+  const WHEN = /^(?:the\s+)?(?:p\s?\d|\d{1,2}\s?[\/.:-]\s?\d|\d{1,2}(?:st|nd|rd|th)\b|\d{3,4}\s?h|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:am|pm|mid|mon|tue|wed|thu|fri|sat|sun|next|tomorrow)\b)/i;
+  const found = [];
+  const scan = (re, fn) => { for (const m of note.matchAll(re)) found.push({ at: m.index, ...fn(m) }); };
+  scan(/cancel/gi, () => ({ kind: CANCELLED }));
+  scan(new RegExp(String.raw`\b(?:change|changed|replace|replaced|swap|swapped|convert|converted)\s+(?:to|by|with|into)\s+(.+?)${END}`, 'gi'),
+    (m) => ({ kind: WHEN.test(m[1]) ? MOVED : SWAPPED, to: m[1] }));
+  scan(new RegExp(String.raw`\b(?:shift|shifted|move|moved|push|pushed|bring forward|brought forward|post\W?poned?|re-?s\w*edul\w*)\b(?:\s+(?:fm|from)\s+[^.]+?(?=\s+to\b))?(?:\s+to\s+(?:the\s+)?(.+?)${END})?`, 'gi'),
+    (m) => ({ kind: MOVED, to: m[1] }));
+  const last = found.sort((x, y) => x.at - y.at).pop() || { kind: CANCELLED };
+  return { kind: last.kind, to: last.to ? last.to.replace(/[:()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) : '' };
 }
-export const lessonOff = (a, slot) => a.info === CANCELLED || String(a.lessons?.[slot] || '').startsWith(CANCELLED);
+// "FL 9" + "TKPS, change to PX" -> "🔁 PX (was FL 9): TKPS, change to PX"
+// "SOC 2" + "Shifted to 22/7/26"  -> "📅 SOC 2 (moved to 22/7/26): Shifted to 22/7/26"
+// "SOC 2" + "TKPS"                -> "❌ SOC 2: Cancelled (TKPS)"
+function struckText(lesson, note) {
+  const { kind, to } = readNote(note);
+  lesson = lesson.replace(/:\s/g, ' ');
+  if (kind === SWAPPED) return `${SWAPPED} ${to} (was ${lesson}): ${note}`;
+  if (kind === MOVED) return `${MOVED} ${lesson} (${to ? `moved to ${to}` : /post\W?pon/i.test(note) ? 'postponed' : 'moved'}): ${note}`;
+  return `${CANCELLED} ${lesson}: ${/cancel/i.test(note) ? note : `Cancelled${note ? ` (${note})` : ''}`}`;
+}
+const isOff = (t) => String(t || '').startsWith(CANCELLED) || String(t || '').startsWith(MOVED);
+export const lessonOff = (a, slot) => a.info === CANCELLED || isOff(a.lessons?.[slot]);
+// The lesson actually being run, without what it was before or the note
+export const lessonNow = (t) => String(t || '').replace(/^🔁 (.*?) \(was .*$/u, '$1');
 
 // Stable key + comparable value for diffing
 export function assignmentKey(a) { return `${a.date}|${a.company}|${a.instructor_id}`; }
@@ -334,7 +361,7 @@ export function assignmentSig(a) {
 // Human description of what an instructor is doing in an assignment
 export function describe(a) {
   const all = a.slots || SLOT_ORDER.filter((s) => a.lessons?.[s]);
-  const saidAlready = all.length && all.every((s) => String(a.lessons?.[s] || '').startsWith(CANCELLED));
+  const saidAlready = all.length && all.every((s) => isOff(a.lessons?.[s]));
   if (a.info === CANCELLED && !saidAlready) return `${CANCELLED} Cancelled for you (${describe({ ...a, info: null })})`;
   if (a.company === 'BMTC') {
     const what = Object.values(a.lessons || {}).filter(Boolean).join(' / ') || 'Event';

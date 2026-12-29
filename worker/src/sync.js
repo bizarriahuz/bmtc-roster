@@ -1,11 +1,11 @@
 // Core sync: parse sheet tabs -> diff against stored schedule -> write -> queue alerts.
-import { parseTab, tabStartDate, diffAssignments, describe, SLOT_LABEL, SLOT_ORDER, CANCELLED, lessonOff } from './parser.js';
+import { parseTab, tabStartDate, diffAssignments, describe, SLOT_LABEL, SLOT_ORDER, CANCELLED, MOVED, SWAPPED } from './parser.js';
 import { listTabs, fetchGrids, fetchMarks } from './google.js';
 import { sgDate, addDays, fmtDate, relDay, esc, APP_URL, getSetting, sha256, all, inList, nowIso, asAssignment } from './common.js';
 
 // Which tabs to read: weeks starting from 6 days ago up to 3 weeks ahead
 // Bump when the parser reads the same sheet differently: the next sync then re-reads everything without sending alerts.
-export const PARSER_VERSION = '5'; // 2026-12-29: "Mid AM" / "Mid PM" are Mid 1 / Mid 2
+export const PARSER_VERSION = '6'; // 2026-12-29: struck-out lessons read as changed, moved or cancelled
 const SETTLE_MAX_MIN = 15; // alert anyway if a tab keeps changing for this long
 
 export function pickTabs(titles, today = sgDate(0)) {
@@ -45,10 +45,13 @@ export function changeMessage(env, items) {
   const lastMinute = items.some((i) => i.last_minute);
   const activated = items.some((i) => i.after?.activated);
   const leaveOnly = items.every((i) => i.company === 'Remark');
-  // something of theirs has just been struck out
-  const off = (a) => !!a && SLOT_ORDER.filter((s) => (!a.slots || a.slots.includes(s)) && a.lessons?.[s] && lessonOff(a, s)).length + (a.info === CANCELLED ? 1 : 0);
-  const cancelled = items.every((i) => i.kind === 'changed' && i.company !== 'Remark' && off(i.after) > off(i.before));
-  const lines = [activated ? '🚨 <b>You have been activated</b>' : leaveOnly ? '🌴 <b>Leave / off update</b>' : cancelled ? '❌ <b>Lesson cancelled</b>' : lastMinute ? '⚠️ <b>Last-minute schedule change</b>' : '📋 <b>Schedule change</b>', ''];
+  // something of theirs has just been struck out: say whether it's changed, moved or cancelled
+  const HEAD = { [CANCELLED]: 'Lesson cancelled', [MOVED]: 'Lesson moved', [SWAPPED]: 'Lesson changed' };
+  const tags = (a) => (a ? [...SLOT_ORDER.filter((s) => !a.slots || a.slots.includes(s)).map((s) => a.lessons?.[s]), a.info] : [])
+    .map((t) => Object.keys(HEAD).find((h) => String(t || '').startsWith(h))).filter(Boolean);
+  const fresh = items.map((i) => { const was = tags(i.before); return i.kind === 'changed' && i.company !== 'Remark' ? tags(i.after).filter((t) => { const at = was.indexOf(t); if (at < 0) return true; was.splice(at, 1); return false; }) : []; });
+  const tag = fresh.every((f) => f.length) && new Set(fresh.flat()).size === 1 ? fresh[0][0] : null;
+  const lines = [activated ? '🚨 <b>You have been activated</b>' : leaveOnly ? '🌴 <b>Leave / off update</b>' : tag ? `${tag} <b>${HEAD[tag]}</b>` : lastMinute ? '⚠️ <b>Last-minute schedule change</b>' : '📋 <b>Schedule change</b>', ''];
   for (const [date, list] of groupByDate(items)) {
     lines.push(`<b>${fmtDate(date)}${relDay(date)}</b>`);
     list.forEach((c) => lines.push(lineFor(c)));
@@ -57,7 +60,7 @@ export function changeMessage(env, items) {
   lines.push(`<a href="${APP_URL(env)}">Open roster</a>`);
   const first = items[0];
   const push = {
-    title: activated ? '🚨 Reserve activated' : leaveOnly ? '🌴 Leave / off update' : cancelled ? '❌ Lesson cancelled' : lastMinute ? '⚠️ Last-minute change' : 'Schedule change',
+    title: activated ? '🚨 Reserve activated' : leaveOnly ? '🌴 Leave / off update' : tag ? `${tag} ${HEAD[tag]}` : lastMinute ? '⚠️ Last-minute change' : 'Schedule change',
     body: items.length === 1
       ? `${fmtDate(first.date)}${relDay(first.date)} · ${first.company === 'Remark' ? (first.after?.text || 'remark removed') : `${first.company}: ${first.kind === 'removed' ? 'removed' : describe(first.after)}`}`
       : `${items.length} changes to your schedule`,

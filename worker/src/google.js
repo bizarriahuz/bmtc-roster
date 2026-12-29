@@ -75,7 +75,7 @@ export function readMarks(rowData) {
       const on = runs.map(([from, s], i) => s && [from, runs[i + 1]?.[0] ?? 1e6]).filter(Boolean);
       struck = on.length === runs.length ? true : on.length ? on : false;
     }
-    if (struck) out.push([r, c, struck, (v.note || '').replace(/\s+/g, ' ').trim().slice(0, 90)]);
+    if (struck) out.push([r, c, struck, (v.note || '').replace(/\s+/g, ' ').trim().slice(0, 240)]);
   }));
   return out;
 }

@@ -3,13 +3,13 @@
 //   evening (19:00 SGT) – tomorrow's slots (+ "check IPPT and HL (ferry) time" when there's IPPT tomorrow)
 //   check   (07:00 AM · 09:00 Mid 1 · 12:00 Mid 2 · 14:00 PM) – "check the group for your lesson time"
 import { sgDate, fmtDate, esc, APP_URL, all, asAssignment } from './common.js';
-import { describe, lessonOff, SLOT_ORDER, SLOT_LABEL } from './parser.js';
+import { describe, lessonOff, lessonNow, SLOT_ORDER, SLOT_LABEL } from './parser.js';
 
 const NOT_LESSONS = ['Reserves', 'BMTC'];
 const IPPT = /\bippt\b/i;
 // The slots someone is on (no slot written = every slot that has a lesson)
 const slotsOf = (a) => a.slots || SLOT_ORDER.filter((s) => a.lessons?.[s]);
-const hasIppt = (a) => slotsOf(a).some((s) => IPPT.test(a.lessons?.[s] || '') && !lessonOff(a, s));
+const hasIppt = (a) => slotsOf(a).some((s) => IPPT.test(lessonNow(a.lessons?.[s])) && !lessonOff(a, s));
 
 // Before each lesson block: remind the FIs on it to check the group for the exact time and venue.
 export async function queueTimingCheck(env, slot) {

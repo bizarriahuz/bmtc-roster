@@ -278,6 +278,21 @@ ok((await sql('select * from outbox')).length === 0, 'only once a day');
   await db.prepare('delete from outbox').run();
   ok((await queueTimingCheck(env, 'AM')).people === 1, '7am check skips the cancelled lesson (only Zuhair, Bravo)');
   o = await go([[2, 3, true, 'TKPS']]); ok((await get('h')).lessons.AM === '❌ IPPT 1: Cancelled (TKPS)', 'a venue note on a struck lesson is kept');
+  { const { readNote } = await import('../src/parser.js');
+    const want = [['TKPS, change to PX. Sign for 4', '🔁', 'PX'], ['MTLine. CHANGE TO ST DUE TO CAT 1', '🔁', 'ST'], ['CLUSTER 3A. REPLACED BY ROUTE MARCH. UPDATED BY OC V COY', '🔁', 'ROUTE MARCH'],
+      ['STADIUM. Cancelled. Changed to ST 5 @ Concourse due to Cat 1.', '🔁', 'ST 5 @ Concourse'], ['Cancelled due to last min changes to booking timing. Change to ST at Mid 2', '🔁', 'ST at Mid 2'],
+      ['MTLine. SHIFTED TO 22/7/26', '📅', '22/7/26'], ['CLUSTER 3A. MOVED TO THE 21/5/26', '📅', '21/5/26'], ['MTLine CANCELLED DUE TO CAT 1. SHIFT TO PM', '📅', 'PM'], ['Changed to p9-10', '📅', 'p9-10'],
+      ['Postponed, <24hrs; Sign for 4', '📅', ''], ['Post-poned within <24 hour, sign for 4.', '📅', ''], ['TKPS. RESHEDULED DUE TO SAFETY PAUSE', '📅', ''], ['SHIFTED FM p7-8 TO p9-10. CONFIRMED', '📅', 'p9-10'],
+      ['STADIUM. CHANGE FM p7-8 TO p9-10. Cancelled. Sign for 4', '❌', ''], ['MTLINE. CHANGED FM ST 7/23 TO SOC 3. SOC cancelled', '❌', ''], ['Changed to ST. Cancelled due to haze', '❌', ''], ['Sign for 4', '❌', ''], ['', '❌', '']];
+    const bad = want.filter(([n, k, to]) => { const x = readNote(n); return x.kind !== k || (x.to || '') !== to; });
+    ok(!bad.length, 'real note wordings read as changed / moved / cancelled ' + JSON.stringify(bad.map(([n]) => [n, readNote(n)]))); }
+  await go([], g); o = await go([[2, 3, true, 'TKPS, change to PX. Sign for 4']]);
+  ok((await get('h')).lessons.AM === '🔁 PX (was IPPT 1): TKPS, change to PX. Sign for 4' && o.length === 2 && o.every((x) => /Lesson changed/.test(x.html)), 'swap: new lesson shown, FIs get "Lesson changed"');
+  await db.prepare('delete from outbox').run();
+  ok((await queueTimingCheck(env, 'AM')).people === 3 && !(await sql('select html from outbox')).some((x) => /PES|Bring|HL/i.test(x.html)), 'swap: timing check stays on');
+  await go([], g); o = await go([[2, 3, true, 'Shifted to 22/7/26']]);
+  await db.prepare('delete from outbox').run();
+  ok(o.length === 2 && o.every((x) => /Lesson moved/.test(x.html)) && (await queueTimingCheck(env, 'AM')).people === 1, 'moved: FIs told, no timing check for that slot');
   o = await go([[2, 8, [[0, 8]], '']]); ok((await get('k', 1)).lessons.AM === 'IPPT 3', 'part of a lesson struck: only that part goes');
   o = await go([[2, 7, [[0, 8]], '']]);
   ok((await get('k', 1)).info === '❌' && JSON.parse((await get('k', 1)).slots)[0] === 'AM' && !(await get('w', 1)).info, 'one name struck in a shared cell: only that FI is off');

@@ -21,11 +21,18 @@ function rel(iso) { return iso === sgToday() ? 'Today' : iso === sgToday(1) ? 'T
 function ago(ts) { const s = (Date.now() - new Date(ts)) / 1000; if (s < 90) return 'just now'; if (s < 3600) return `${Math.round(s / 60)} min ago`; if (s < 86400) return `${Math.round(s / 3600)} h ago`; return `${Math.round(s / 86400)} d ago`; }
 function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 3200); }
 const OFF = '❌'; // starts a cancelled lesson's text; an FI whose own name is struck out has it as info
+const isOff = (t) => /^(❌|📅)/u.test(t || '');
+// A struck-out lesson: "🔁 PX (was FL 9): note", "📅 SOC 2 (moved to 22/7/26): note", "❌ SOC 2: note"
+function readStruck(t) {
+  const m = String(t || '').match(/^(❌|📅|🔁) (.*?)(?: \((was|moved to|moved|postponed) ?(.*?)\))?: (.*)$/u);
+  if (!m) return null;
+  return { tag: m[1], name: m[2], how: m[3] || 'cancelled', extra: m[4] || '', note: m[1] === OFF ? m[5].replace(/^Cancelled(?: \((.*)\))?$/, '$1') : m[5] };
+}
 function describe(a) {
   if (!a) return '';
   if (a.text) return a.text; // staff remark (leave / OIL / MC)
   const all = a.slots || SLOTS.filter((s) => a.lessons?.[s]);
-  if (a.info === OFF && !(all.length && all.every((s) => a.lessons?.[s]?.startsWith(OFF)))) return `${OFF} Cancelled for you (${describe({ ...a, info: null })})`;
+  if (a.info === OFF && !(all.length && all.every((s) => isOff(a.lessons?.[s])))) return `${OFF} Cancelled for you (${describe({ ...a, info: null })})`;
   if (a.company === 'BMTC') return `${Object.values(a.lessons || {}).filter(Boolean).join(' / ') || 'Event'}${a.info ? ` (${a.info})` : ''}`;
   if (a.company === 'Reserves') return `Reserve standby ${a.slots ? a.slots.map((x) => SLOT_LABEL[x]).join('/') : 'all day'}`;
   const rel = a.slots || SLOTS.filter((s) => a.lessons?.[s]);
@@ -186,9 +193,12 @@ function slotRow(lessons, mySlots, highlightAll) {
   return `<div class="slots">${used.map((s) => {
     const mine = !mySlots || mySlots.includes(s);
     const cls = highlightAll ? (mine ? 'mine' : 'dim') : '';
-    if (lessons?.[s]?.startsWith(OFF)) {
-      const [, name, why] = lessons[s].match(/^❌ (.*?): (.*)$/) || [, lessons[s].slice(1).trim(), 'Cancelled'];
-      return `<span class="slot off ${cls}"><b>${SLOT_LABEL[s]}</b><s>${esc(name)}</s> ❌ ${esc(why)}</span>`;
+    const x = readStruck(lessons?.[s]);
+    if (x) {
+      const note = x.note ? `<div class="why">${esc(x.note)}</div>` : '';
+      return x.tag === '🔁'
+        ? `<span class="slot ${s} ${cls}"><b>${SLOT_LABEL[s]}</b>🔁 <strong>${esc(x.name)}</strong> <s>${esc(x.extra)}</s>${note}</span>`
+        : `<span class="slot off ${cls}"><b>${SLOT_LABEL[s]}</b><s>${esc(x.name)}</s> ${x.tag} ${esc(`${x.how[0].toUpperCase()}${x.how.slice(1)} ${x.extra}`.trim())}${note}</span>`;
     }
     return `<span class="slot ${s} ${cls}"><b>${SLOT_LABEL[s]}</b>${esc(lessons?.[s] || '—')}</span>`;
   }).join('')}</div>`;
