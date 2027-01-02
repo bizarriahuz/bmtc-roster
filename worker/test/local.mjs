@@ -301,6 +301,10 @@ ok((await sql('select * from outbox')).length === 0, 'only once a day');
     const [, gx] = week(today, { Alpha: [['Haziq(am) / Keith(pm)', 'Run', 'Swim']] });
     const as = parseTab(gx, [{ id: 'h', name: 'Haziq', aliases: [], active: true }, { id: 'k', name: 'Keith', aliases: [], active: true }], [[2, 2, [[12, 17]], '']]).assignments;
     ok(as.length === 2 && as.find((x) => x.instructor_id === 'h').slots.join() === 'AM' && as.find((x) => x.instructor_id === 'k').slots.join() === 'PM', 'a struck name takes its own "(pm)" with it'); }
+  { const { parseTab } = await import('../src/parser.js');
+    const R = [{ id: 'h', name: 'Haziq', aliases: [] }, { id: 'k', name: 'Keith', aliases: [] }];
+    const P = (...cells) => parseTab([['Coy', 'S/No', 'Date/Day', 'AM', 'Mid 1', 'Mid 2', 'PM'], ['', '', serial(today)], ['Alpha', '1', cells[0], '', 'GYM O 1'], ...cells.slice(1).map((c) => ['', '', c])], R).assignments.map((x) => `${x.instructor_id}:${x.slots}`).join(' ');
+    ok(P('Haziq/Keith (Mid AM)', 'Haziq (Mid PM)') === 'h:MID1,MID2 k:MID1' && P('Haziq Mid') === 'h:MID1' && P('Haziq(Mid1) / Keith(Mid)') === 'h:MID1 k:MID1', 'written in both Mid slots: keeps both; a plain "Mid" still follows the lesson: ' + P('Haziq/Keith (Mid AM)', 'Haziq (Mid PM)')); }
   // a row inserted above moves everything: old positions must not land on another lesson
   const [, g2x] = mk(true);
   const err = console.error; console.error = () => {};

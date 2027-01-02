@@ -100,7 +100,7 @@ export function parseNameCell(text, matcher) {
     if (SLOT_WORDS[w]) {
       flush();
       const target = pending.length ? pending : lastGroup;
-      for (const p of target) { p.slots = p.slots || new Set(); SLOT_WORDS[w].forEach((s) => p.slots.add(s)); }
+      for (const p of target) { p.slots = p.slots || new Set(); SLOT_WORDS[w].forEach((s) => p.slots.add(s)); if (w === 'mid') p.plain = true; if (/^mid./.test(w)) p.exact = true; }
       if (pending.length) { lastGroup = pending; pending = []; }
       i++; continue;
     }
@@ -127,7 +127,7 @@ export function parseNameCell(text, matcher) {
   }
   flush();
   return {
-    people: people.map((p) => ({ id: p.id, slots: p.slots ? SLOT_ORDER.filter((s) => p.slots.has(s)) : null })),
+    people: people.map((p) => ({ id: p.id, slots: p.slots ? SLOT_ORDER.filter((s) => p.slots.has(s)) : null, plainMid: !!p.plain && !p.exact })),
     unknown,
   };
 }
@@ -278,7 +278,9 @@ export function parseTab(grid, roster, marks = []) {
           continue;
         }
         if (p.unknown.length) unknown.push({ date: d.date, company: name, cell: t, words: p.unknown });
+        // a plain "Mid" means whichever Mid slot actually has a lesson that day ("Mid 1", "Mid PM" etc. are taken as written)
         for (const person of p.people) {
+          if (person.plainMid && !!lessons.MID1 !== !!lessons.MID2) person.slots = person.slots.filter((s) => s !== (lessons.MID1 ? 'MID2' : 'MID1'));
           const existing = assignments.find((x) => x.date === d.date && x.company === name && x.instructor_id === person.id);
           if (existing) {
             if (existing.slots && person.slots) existing.slots = SLOT_ORDER.filter((s) => existing.slots.includes(s) || person.slots.includes(s));
@@ -298,10 +300,6 @@ export function parseTab(grid, roster, marks = []) {
       }
       const here = assignments.filter((x) => x.date === d.date && x.company === name);
       for (const a of here) {
-        // a plain "Mid" means whichever Mid slot actually has a lesson that day
-        if (a.slots && a.slots.includes('MID1') && a.slots.includes('MID2') && !!lessons.MID1 !== !!lessons.MID2) {
-          a.slots = a.slots.filter((s) => s !== (lessons.MID1 ? 'MID2' : 'MID1'));
-        }
         // BMTC row = ad-hoc events: keep the time/venue lines with each person's entry
         if (name === 'BMTC' && dayNotes.length && a.info !== CANCELLED) a.info = dayNotes.join(' · ');
       }

@@ -5,7 +5,7 @@ import { sgDate, addDays, fmtDate, relDay, esc, APP_URL, getSetting, sha256, all
 
 // Which tabs to read: weeks starting from 6 days ago up to 3 weeks ahead
 // Bump when the parser reads the same sheet differently: the next sync then re-reads everything without sending alerts.
-export const PARSER_VERSION = '6'; // 2026-12-29: struck-out lessons read as changed, moved or cancelled
+export const PARSER_VERSION = '7'; // 2027-01-02: someone written in both Mid slots keeps both
 const SETTLE_MAX_MIN = 15; // alert anyway if a tab keeps changing for this long
 
 export function pickTabs(titles, today = sgDate(0)) {
